@@ -251,10 +251,17 @@ pub fn convert_udf(
         xml_content = read_limited_xml(zip_file, MAX_DOC_XML_BYTES, input_path)?;
     }
 
-    // ZIP olmayan düz dosya yedeğinde DoS saldırısını önlemek için 50 MB sınır koy
+    // Fallback for legacy uncompressed plain-XML UDF files (with 50 MB DoS guard),
+    // but never treat corrupt ZIP archives (starting with PK\x03\x04) as plain XML.
     if xml_content.is_empty() {
-        let f = BufReader::new(File::open(input_path)?);
-        xml_content = read_limited_xml(f, MAX_DOC_XML_BYTES, input_path)?;
+        let mut magic = [0u8; 4];
+        let mut f = BufReader::new(File::open(input_path)?);
+        let n = f.read(&mut magic)?;
+        if n >= 4 && &magic[..4] == b"PK\x03\x04" {
+            bail!("{}", crate::i18n::t("err_udf_read_text"));
+        }
+        let f_full = BufReader::new(File::open(input_path)?);
+        xml_content = read_limited_xml(f_full, MAX_DOC_XML_BYTES, input_path)?;
     }
 
     let text_content = extract_text_from_xml(&xml_content);
@@ -1115,5 +1122,44 @@ mod tests {
         let mut archive = zip::ZipArchive::new(cursor).unwrap();
         let res = extract_docx_text_with_budget(&mut archive, Path::new("bomb.docx"), 70);
         assert!(res.is_err());
+    }
+
+    #[test]
+    fn test_xml_parser_malformed_and_edge_inputs_never_panic() {
+        let cases = [
+            "",
+            "<<<>>>",
+            "<w:t>unclosed",
+            "<![CDATA[unterminated cdata",
+            "<w:t>&; &amp &unknown; &#; &#x; &#xZZZZ; &#999999999999999; &#x110000;</w:t>",
+            "<style>unclosed style",
+            "<script>unclosed script",
+            "<w:delInstrText>unclosed instr",
+        ];
+        for xml in cases {
+            let _ = extract_text_from_xml(xml);
+        }
+        // Deeply nested tags must not stack overflow (iterative parser).
+        let deep = format!("{}ok{}", "<p>".repeat(2000), "</p>".repeat(2000));
+        assert_eq!(extract_text_from_xml(&deep).trim(), "ok");
+    }
+
+    #[test]
+    fn test_corrupt_docx_and_udf_archives_return_error() {
+        let dir = std::env::temp_dir().join(format!(
+            "konvert_doc_corrupt_{}_{}",
+            std::process::id(),
+            chrono::Local::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bad_docx = dir.join("corrupt.docx");
+        let bad_udf = dir.join("corrupt.udf");
+        std::fs::write(&bad_docx, b"not a zip archive at all").unwrap();
+        std::fs::write(&bad_udf, b"PK\x03\x04truncated").unwrap();
+
+        assert!(convert_docx(&bad_docx, "txt", Some(&dir)).is_err());
+        assert!(convert_udf(&bad_udf, "txt", Some(&dir)).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

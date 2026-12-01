@@ -228,4 +228,66 @@ mod tests {
         assert_eq!(parse_audio_bitrate_kbps("invalid", 160), 160);
         assert_eq!(parse_audio_bitrate_kbps("0k", 160), 160);
     }
+
+    #[test]
+    fn test_audio_real_e2e_transcode_mp3_opus_flac_and_strip() {
+        if !crate::deps::command_exists("ffmpeg") {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "konvert_audio_e2e_{}_{}",
+            std::process::id(),
+            chrono::Local::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src_wav = dir.join("tone.wav");
+
+        let synth = Command::new("ffmpeg")
+            .args([
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=0.4",
+                "-ar",
+                "44100",
+                "-ac",
+                "1",
+            ])
+            .arg(&src_wav)
+            .output()
+            .unwrap();
+        assert!(
+            synth.status.success(),
+            "ffmpeg synthetic WAV generation failed"
+        );
+
+        for target in ["mp3", "opus", "flac"] {
+            let out = convert_audio(&src_wav, target, Some("128k"), Some(&dir)).unwrap();
+            assert!(out.exists(), "output for {} must exist", target);
+            assert!(std::fs::metadata(&out).unwrap().len() > 0);
+            assert_eq!(out.extension().and_then(|e| e.to_str()), Some(target));
+        }
+
+        // Verify NamingMode::Append on audio conversion
+        {
+            let _g = crate::converter::enter_output_policy(crate::converter::OutputPolicy {
+                naming: crate::converter::NamingMode::Append,
+                ..Default::default()
+            });
+            let appended = convert_audio(&src_wav, "opus", Some("96k"), Some(&dir)).unwrap();
+            assert_eq!(
+                appended.file_name().and_then(|n| n.to_str()),
+                Some("tone.wav.opus")
+            );
+            assert!(appended.exists());
+        }
+
+        let mp3_file = dir.join("tone.mp3");
+        let clean = strip_audio_metadata(&mp3_file, Some(&dir)).unwrap();
+        assert!(clean.exists());
+        assert!(std::fs::metadata(&clean).unwrap().len() > 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

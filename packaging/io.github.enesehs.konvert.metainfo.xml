@@ -18,7 +18,7 @@
       <li>Dolphin Context Menu Integration: Convert photos, videos, audio, and documents directly from the right-click menu without opening heavy applications.</li>
       <li>Privacy-first and 100% Offline: Zero telemetry and zero cloud dependencies; all files are converted locally using native system resources.</li>
       <li>Multi-threaded Performance: Powered by Rust and Rayon to batch-process hundreds of files in parallel.</li>
-      <li>Smart Target Sizing: Automatically optimize videos and images for Discord (8 MB limit), email attachments (25 MB limit), and the web.</li>
+      <li>Smart Target Sizing: Automatically optimize videos and images for Discord (20 MB limit), email attachments (25 MB limit), and the web.</li>
       <li>Media and Document Support: Convert between WebP, PNG, JPEG, AVIF, JXL, MP4, WebM, MKV, GIF, MP3, WAV, UDF, and PDF.</li>
       <li>Conversion History and Savings: Track space savings, view preview thumbnails, and quickly open files in Dolphin.</li>
     </ul>
@@ -61,6 +61,11 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="0.5.2" date="2026-12-01">
+      <description>
+        <p>Hardening and community feedback release 0.5.2 fixing lossy JXL cjxl distance compatibility and lossless JXL filenames, adding replace/append output naming mode, Trash-safe original cleanup (--delete-original) and same-extension skipping (--skip-same-ext), exposing Opus/FLAC/OGG/AAC/M4A audio context menu actions, updating the Discord preset to 20 MB, adding automated RPM packaging, unifying Rust/Qt6 i18n under a single JSON source, replacing simulated progress with honest indeterminate reporting, removing global overwrite/backup state, modularizing large files, and expanding real E2E audio/video and parser tests.</p>
+      </description>
+    </release>
     <release version="0.5.1" date="2026-11-28">
       <description>
         <p>Patch release 0.5.1 fixing KDE Plasma 6 Dolphin submenu parent icon resolution, enabling PIE for Qt6 Network binaries, pinning x86_64 CI builds to Ubuntu 24.04 for broader Qt 6.8 compatibility (Debian 13 Trixie), and improving install.sh Qt6 dependency detection.</p>

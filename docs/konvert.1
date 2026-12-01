@@ -1,4 +1,4 @@
-.TH KONVERT 1 "2026-11-28" "konvert 0.5.1" "User Commands"
+.TH KONVERT 1 "2026-12-01" "konvert 0.5.2" "User Commands"
 .SH NAME
 konvert \- fast, offline file converter and optimizer for Linux
 .SH SYNOPSIS
@@ -26,6 +26,15 @@ Overwrite existing outputs instead of creating \fIname_2.ext\fR.
 .TP
 .BR \-\-backup
 Create a \fI.bak\fR backup copy before overwriting an existing file.
+.TP
+.BR \-\-naming " " \fIMODE\fR
+Output filename convention: \fBreplace\fR (\fIimage.jxl\fR, default) or \fBappend\fR (\fIimage.png.jxl\fR).
+.TP
+.BR \-\-delete\-original
+Move original input files to the desktop Trash (FreeDesktop Trash specification) after a verified successful conversion. Never permanently deletes files.
+.TP
+.BR \-\-skip\-same\-ext
+Skip input files whose extension already matches the target format (e.g. skip \fI.jpg\fR/\fI.jpeg\fR when converting to \fIjpg\fR).
 .TP
 .BR \-\-dry\-run
 Preview output destinations and planned conversions without modifying files.
@@ -55,7 +64,7 @@ Maximum parallel conversions (1\-64, default: CPU cores capped at 4).
 Output directory (default: input file's directory).
 .TP
 .BR \-\-target\-size " " \fISIZE\fR
-Compress toward a size limit, e.g. \fB8mb\fR, \fB25mb\fR, \fB1.5gb\fR.
+Compress toward a size limit, e.g. \fB20mb\fR, \fB25mb\fR, \fB1.5gb\fR.
 .TP
 .BR \-\-merge\-pdf
 Merge the given images into a single PDF.

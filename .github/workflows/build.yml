@@ -33,7 +33,7 @@ jobs:
       - name: Validate Flatpak Manifest & Packaging Metadata
         run: |
           python3 -m json.tool packaging/io.github.enesehs.konvert.json > /dev/null
-          chmod +x packaging/build-deb.sh packaging/build-appimage.sh packaging/update-checksums.sh scripts/*.sh
+          chmod +x packaging/build-deb.sh packaging/build-rpm.sh packaging/build-appimage.sh packaging/update-checksums.sh scripts/*.sh
 
       - name: Install System Dependencies
         run: |
@@ -52,7 +52,8 @@ jobs:
             libjxl-tools \
             ffmpeg \
             imagemagick \
-            potrace
+            potrace \
+            rpm
 
       - name: Setup Rust Toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -76,8 +77,9 @@ jobs:
         run: |
           desktop-file-validate io.github.enesehs.konvert.desktop
           appstreamcli validate --no-net packaging/io.github.enesehs.konvert.metainfo.xml
-          shellcheck -S warning scripts/install.sh scripts/uninstall.sh docs/public/install.sh docs/public/uninstall.sh packaging/build-deb.sh packaging/build-appimage.sh
-          (cd docs/public && sha256sum -c install.sh.sha256)
+          python3 scripts/gen-i18n.py --check
+          bash scripts/sync-public-scripts.sh --check
+          shellcheck -S warning scripts/install.sh scripts/uninstall.sh scripts/sync-public-scripts.sh docs/public/install.sh docs/public/uninstall.sh packaging/build-deb.sh packaging/build-rpm.sh packaging/build-appimage.sh
 
       - name: Install cargo-audit
         uses: taiki-e/install-action@cargo-audit
@@ -96,6 +98,12 @@ jobs:
           rm -f packaging/*.deb packaging/*.sha256 *.deb *.sha256
           DEB_ARCH="${{ matrix.target.deb_arch }}" ./packaging/build-deb.sh
           mv packaging/*.deb .
+
+      - name: Build RPM (.rpm) Package
+        run: |
+          rm -f packaging/*.rpm *.rpm
+          RPM_ARCH="${{ matrix.target.arch }}" ./packaging/build-rpm.sh
+          mv packaging/*.rpm .
 
       - name: Build AppImage Package
         run: |
@@ -139,6 +147,7 @@ jobs:
           path: |
             konvert-*.tar.gz
             *.deb
+            *.rpm
             *.AppImage
 
   release:
@@ -163,7 +172,7 @@ jobs:
         run: |
           # 1. Generate clean unified SHA256SUMS.txt
           rm -f *.sha256 SHA256SUMS.txt
-          sha256sum konvert-*.tar.gz *.deb *.AppImage > SHA256SUMS.txt
+          sha256sum konvert-*.tar.gz *.deb *.rpm *.AppImage > SHA256SUMS.txt
           sha256sum -c SHA256SUMS.txt
 
           # 2. Extract release notes from CHANGELOG.md for the current tag
@@ -181,7 +190,7 @@ jobs:
           fi
 
           # 3. Append Quick Install and Checksum table
-          printf "\n---\n\n### Quick Install\n\n\`\`\`bash\n# Universal one-line installer:\ncurl -sSL https://enesehs.dev/konvert/install.sh | bash\n\n# Or install Debian / Ubuntu package:\nsudo dpkg -i konvert_%s_amd64.deb\n\`\`\`\n\n### Verification (SHA-256)\n\`\`\`text\n" "${VERSION}" >> RELEASE_NOTES.md
+          printf "\n---\n\n### Quick Install\n\n\`\`\`bash\n# Arch Linux (AUR):\nyay -S konvert-bin\n\n# Debian / Ubuntu:\nsudo dpkg -i konvert_%s_amd64.deb && sudo apt-get install -f\n\n# Fedora / openSUSE:\nsudo dnf install ./konvert-%s-1.x86_64.rpm\n\`\`\`\n\n### Verification (SHA-256)\n\`\`\`text\n" "${VERSION}" "${VERSION}" >> RELEASE_NOTES.md
           cat SHA256SUMS.txt >> RELEASE_NOTES.md
           printf "\`\`\`\n" >> RELEASE_NOTES.md
 
@@ -193,6 +202,7 @@ jobs:
           files: |
             konvert-*.tar.gz
             *.deb
+            *.rpm
             *.AppImage
             SHA256SUMS.txt
           draft: false

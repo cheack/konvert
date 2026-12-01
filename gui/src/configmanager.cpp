@@ -65,12 +65,15 @@ void ConfigManager::resetDefaults() {
     notificationEnabled = true;
     outputDirectory.clear();
     language = "auto";
+    namingMode = "replace";
+    deleteOriginal = false;
+    skipSameExt = false;
     enabledActions = {
         "compress_photo", "web_opt", "strip_metadata", "resize_1080p", "merge_to_pdf",
         "to_webp", "to_jpg", "to_png", "to_avif", "to_jxl",
-        "compress_video", "discord_8mb_video", "email_25mb_video", "strip_metadata_video", "extract_audio",
+        "compress_video", "discord_20mb_video", "email_25mb_video", "strip_metadata_video", "extract_audio",
         "to_mp4", "to_av1", "to_webm", "to_mkv", "to_gif",
-        "to_mp3", "to_wav", "audio_to_video",
+        "to_mp3", "to_opus", "to_flac", "to_wav", "audio_to_video",
         "compress_doc", "pdf_to_images",
         "udf_to_pdf", "udf_to_txt",
         "docx_to_pdf", "docx_to_txt"
@@ -127,6 +130,15 @@ bool ConfigManager::applyFromJsonBytes(const QByteArray &jsonBytes) {
         const QJsonValue langVal = g.value("language");
         const QString parsedLang = (langVal.isNull() || langVal.isUndefined()) ? QString() : langVal.toString().trimmed();
         language = parsedLang.isEmpty() ? QStringLiteral("auto") : parsedLang;
+        const QJsonValue namingVal = g.value("naming_mode");
+        const QString parsedNaming = (namingVal.isNull() || namingVal.isUndefined()) ? QString() : namingVal.toString().trimmed().toLower();
+        namingMode = (parsedNaming == "append") ? QStringLiteral("append") : QStringLiteral("replace");
+        if (g.contains("delete_original")) {
+            deleteOriginal = g.value("delete_original").toBool(deleteOriginal);
+        }
+        if (g.contains("skip_same_ext")) {
+            skipSameExt = g.value("skip_same_ext").toBool(skipSameExt);
+        }
     }
 
     if (root.contains("context_menu") && root.value("context_menu").isObject()) {
@@ -136,7 +148,13 @@ bool ConfigManager::applyFromJsonBytes(const QByteArray &jsonBytes) {
             for (const QJsonValue &v : ctx.value("enabled_actions").toArray()) {
                 const QString item = v.toString().trimmed();
                 if (!item.isEmpty()) {
-                    list.append(item);
+                    if (item == "discord_8mb_video") {
+                        list.append(QStringLiteral("discord_20mb_video"));
+                    } else if (item == "discord_8mb_photo") {
+                        list.append(QStringLiteral("discord_20mb_photo"));
+                    } else {
+                        list.append(item);
+                    }
                 }
             }
             enabledActions = list;
@@ -247,6 +265,13 @@ bool ConfigManager::load() {
             } else if (key == "language") {
                 QString parsed = unquoteTomlString(val);
                 language = parsed.isEmpty() ? QStringLiteral("auto") : parsed;
+            } else if (key == "naming_mode") {
+                QString parsed = unquoteTomlString(val).trimmed().toLower();
+                namingMode = (parsed == "append") ? QStringLiteral("append") : QStringLiteral("replace");
+            } else if (key == "delete_original") {
+                deleteOriginal = (val == "true");
+            } else if (key == "skip_same_ext") {
+                skipSameExt = (val == "true");
             }
         } else if (currentSection == "image") {
             if (key == "quality") {
@@ -303,6 +328,9 @@ QByteArray ConfigManager::buildConfigJson() const {
     } else {
         general["language"] = language;
     }
+    general["naming_mode"] = (namingMode == "append") ? QStringLiteral("append") : QStringLiteral("replace");
+    general["delete_original"] = deleteOriginal;
+    general["skip_same_ext"] = skipSameExt;
     root["general"] = general;
 
     QJsonObject contextMenu;
@@ -423,6 +451,9 @@ bool ConfigManager::saveFallback() {
     if (!language.trimmed().isEmpty() && language != "auto") {
         out << "language = \"" << escapeTomlString(language) << "\"\n";
     }
+    out << "naming_mode = \"" << (namingMode == "append" ? "append" : "replace") << "\"\n";
+    out << "delete_original = " << (deleteOriginal ? "true" : "false") << "\n";
+    out << "skip_same_ext = " << (skipSameExt ? "true" : "false") << "\n";
     out << "\n";
 
     out << "[context_menu]\n";

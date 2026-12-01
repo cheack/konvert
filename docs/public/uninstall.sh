@@ -1,18 +1,5 @@
 #!/usr/bin/env bash
-# ==============================================================================
-#  Konvert - Remote Uninstaller
-#  Host: https://enesehs.dev/konvert/uninstall.sh
-#  Usage: curl -fsSL https://enesehs.dev/konvert/uninstall.sh | bash
-# ==============================================================================
-
 set -euo pipefail
-
-BOLD="\033[1m"
-GREEN="\033[32m"
-YELLOW="\033[33m"
-RESET="\033[0m"
-
-echo -e "${YELLOW}${BOLD}==> Removing Konvert from system...${RESET}"
 
 if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ]; then
     REAL_USER="${SUDO_USER}"
@@ -30,14 +17,14 @@ run_as_real_user() {
     fi
 }
 
-# 1. Unintegrate file manager actions
+echo "==> Removing file manager integrations..."
 if [ -x "${REAL_HOME}/.local/bin/konvert" ]; then
     run_as_real_user "${REAL_HOME}/.local/bin/konvert" --uninstall-all >/dev/null 2>&1 || true
 elif command -v konvert >/dev/null 2>&1; then
     run_as_real_user konvert --uninstall-all >/dev/null 2>&1 || true
 fi
 
-# 2. Remove binaries, desktop files, MIME types, and completions
+echo "==> Removing binaries, menus, MIME types, completions, and icons..."
 rm -f "${REAL_HOME}/.local/bin/konvert"
 rm -f "${REAL_HOME}/.local/bin/konvert-settings"
 rm -f "${REAL_HOME}/.local/lib/konvert/konvert-settings"
@@ -52,11 +39,8 @@ rm -f "${REAL_HOME}/.local/share/man/man1/konvert.1" "${REAL_HOME}/.local/share/
 rm -f "${REAL_HOME}/.local/share/bash-completion/completions/konvert" 2>/dev/null || true
 rm -f "${REAL_HOME}/.config/fish/completions/konvert.fish" 2>/dev/null || true
 rm -f "${REAL_HOME}/.local/share/zsh/site-functions/_konvert" 2>/dev/null || true
-
-# 3. Remove icons
 find "${REAL_HOME}/.local/share/icons/hicolor" -name "*konvert*" -delete 2>/dev/null || true
 
-# 4. Update system caches
 if command -v update-mime-database >/dev/null 2>&1 && [ -d "${REAL_HOME}/.local/share/mime" ]; then
     run_as_real_user update-mime-database "${REAL_HOME}/.local/share/mime" >/dev/null 2>&1 || true
 fi
@@ -70,4 +54,4 @@ if command -v kbuildsycoca6 >/dev/null 2>&1; then
     run_as_real_user kbuildsycoca6 --noincremental >/dev/null 2>&1 || true
 fi
 
-echo -e "\n${GREEN}${BOLD}[OK] Konvert has been removed from your system successfully.${RESET}\n"
+echo "[OK] Konvert uninstalled from system successfully."

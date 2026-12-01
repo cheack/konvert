@@ -55,13 +55,18 @@ fn main() -> Result<()> {
 
     let notifier = Notifier::new(config.general.notification_enabled && !cli.no_notify);
 
-    converter::set_force_overwrite(cli.force);
-    converter::set_create_backup(cli.backup);
+    let naming =
+        converter::NamingMode::parse(cli.naming.as_deref().unwrap_or(&config.general.naming_mode))?;
+    let output_policy = converter::OutputPolicy {
+        force: cli.force,
+        backup: cli.backup,
+        naming,
+    };
 
     if cli.pause {
         let active = list_active_konvert_pids();
         if active.is_empty() {
-            println!("No active conversion process found.");
+            println!("{}", i18n::t("msg_no_active_process"));
             return Ok(());
         }
 
@@ -95,7 +100,7 @@ fn main() -> Result<()> {
     if cli.resume {
         let active = list_active_konvert_pids();
         if active.is_empty() {
-            println!("No active conversion process found.");
+            println!("{}", i18n::t("msg_no_active_process"));
             return Ok(());
         }
 
@@ -129,7 +134,7 @@ fn main() -> Result<()> {
     if cli.cancel {
         let active = list_active_konvert_pids();
         if active.is_empty() {
-            println!("No active conversion process found.");
+            println!("{}", i18n::t("msg_no_active_process"));
             return Ok(());
         }
 
@@ -298,9 +303,7 @@ fn main() -> Result<()> {
             return Ok(());
         }
 
-        bail!(
-            "No files specified for conversion. Run 'konvert --help' for usage instructions or 'konvert -s' to open settings."
-        );
+        bail!("{}", i18n::t("err_no_files_specified"));
     }
 
     let custom_output_dir = cli
@@ -316,10 +319,16 @@ fn main() -> Result<()> {
             cli.files.clone()
         };
         if files.is_empty() {
-            bail!("No input files found to merge into PDF.");
+            bail!("{}", i18n::t("err_no_merge_files"));
         }
 
-        return run_merge_pdf(&files, custom_output_dir.as_deref(), cli.dry_run, &notifier);
+        return run_merge_pdf(
+            &files,
+            custom_output_dir.as_deref(),
+            cli.dry_run,
+            output_policy,
+            &notifier,
+        );
     }
 
     // Hedef formatı belirle
@@ -336,7 +345,7 @@ fn main() -> Result<()> {
         match &cli.target {
             Some(t) => t.trim_start_matches('.').to_lowercase(),
             None => {
-                bail!("Please specify a target format (--target / -t <format>)");
+                bail!("{}", i18n::t("err_specify_target"));
             }
         }
     };
@@ -352,7 +361,7 @@ fn main() -> Result<()> {
     };
 
     if files.is_empty() {
-        bail!("No input files found to convert.");
+        bail!("{}", i18n::t("err_no_input_files"));
     }
 
     let total_count = files.len();
@@ -381,6 +390,11 @@ fn main() -> Result<()> {
         max_pages: cli.max_pages.unwrap_or(200),
         custom_output_dir,
         hwaccel: cli.hwaccel.clone().or(Some(config.video.hwaccel.clone())),
+        force: cli.force,
+        backup: cli.backup,
+        naming,
+        delete_original: cli.delete_original || config.general.delete_original,
+        skip_same_ext: cli.skip_same_ext || config.general.skip_same_ext,
     };
 
     if let Some(profile_name) = cli.profile.as_deref() {
@@ -418,7 +432,8 @@ fn main() -> Result<()> {
             }
         } else {
             eprintln!(
-                "Warning: Unknown profile '{}'. Use --list-profiles to view available profiles.",
+                "{} '{}'. (--list-profiles)",
+                i18n::t("warn_unknown_profile"),
                 profile_name
             );
         }
@@ -441,6 +456,8 @@ fn main() -> Result<()> {
 
     let target_display = if target == "compress" {
         t("action_compress").to_string()
+    } else if target == "discord_20mb" {
+        "Discord (20 MB)".to_string()
     } else if target == "discord_8mb" {
         "Discord (8 MB)".to_string()
     } else if target == "email_25mb" {
@@ -482,7 +499,8 @@ mod tests {
     fn test_calculate_savings_pct() {
         assert_eq!(calculate_savings_pct(100, 20), 80.0);
         assert_eq!(calculate_savings_pct(100, 100), 0.0);
-        assert_eq!(calculate_savings_pct(100, 120), 0.0);
+        assert_eq!(calculate_savings_pct(100, 120), -20.0);
+        assert_eq!(calculate_savings_pct(0, 50), 0.0);
     }
 
     #[test]

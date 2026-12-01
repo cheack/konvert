@@ -28,11 +28,12 @@ fn validate_tag(tag: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
 }
 
-/// GitHub Releases üzerinden yeni bir Konvert sürümü olup olmadığını sorgular.
+/// Queries GitHub Releases for a newer version of Konvert.
 pub fn check_for_updates() -> Result<()> {
     let current_version = env!("CARGO_PKG_VERSION");
     println!(
-        "Checking for updates... (Current version: v{})",
+        "{} (v{})",
+        crate::i18n::t("update_checking"),
         current_version
     );
 
@@ -48,7 +49,7 @@ pub fn check_for_updates() -> Result<()> {
             "https://api.github.com/repos/enesehs/konvert/releases/latest",
         ])
         .output()
-        .with_context(|| "Failed to execute curl for update check")?;
+        .with_context(|| crate::i18n::t("err_update_curl"))?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -70,13 +71,19 @@ pub fn check_for_updates() -> Result<()> {
 
     if is_newer_version(tag, current_version) {
         println!(
-            "\n[UPDATE] A new version of Konvert is available: {} (current: v{})",
-            tag, current_version
+            "\n[UPDATE] {}: {} (v{})",
+            crate::i18n::t("update_available"),
+            tag,
+            current_version
         );
-        println!("Download and verify release from:");
+        println!("{}", crate::i18n::t("update_download_hint"));
         println!("  https://github.com/enesehs/konvert/releases/tag/{}", tag);
     } else {
-        println!("Konvert is up to date (v{}).", current_version);
+        println!(
+            "{} (v{}).",
+            crate::i18n::t("update_up_to_date"),
+            current_version
+        );
     }
 
     Ok(())

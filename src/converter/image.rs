@@ -258,13 +258,9 @@ pub fn convert_image(
 ) -> Result<PathBuf> {
     let target_lower = target_ext.to_lowercase();
 
-    // JPEG XL (.jxl): kayıpsız ve kayıplı action'lar aynı adı üretmesin.
+    // JPEG XL (.jxl): use the standard output naming policy (collisions still get _2, _3...).
     if target_lower == "jxl" {
-        let candidate = if lossless {
-            determine_suffixed_output_path(input_path, "jxl_lossless", "jxl", custom_output_dir)
-        } else {
-            determine_output_path(input_path, &target_lower, custom_output_dir)
-        };
+        let candidate = determine_output_path(input_path, &target_lower, custom_output_dir);
         let output_path = claim_output_path(candidate);
         return convert_to_jxl(input_path, &output_path, quality, lossless);
     }
@@ -556,6 +552,19 @@ fn optimize_png_with_oxipng(path: &Path) {
     let _ = crate::process::run_tracked_status(&mut cmd);
 }
 
+/// Maps 1..=100 quality to libjxl Butteraugli distance (`-d`), matching
+/// `JxlEncoderDistanceFromQuality` and clamping to 0.0..=15.0 for broad `cjxl` compatibility.
+pub(crate) fn jxl_quality_to_distance(quality: u8) -> f64 {
+    let q = quality.clamp(1, 100) as f64;
+    if q >= 100.0 {
+        0.0
+    } else if q >= 30.0 {
+        0.1 + (100.0 - q) * 0.09
+    } else {
+        (53.0 / 3000.0 * q * q - 23.0 / 20.0 * q + 25.0).clamp(0.0, 15.0)
+    }
+}
+
 fn convert_to_jxl(
     input_path: &Path,
     output_path: &Path,
@@ -594,19 +603,25 @@ fn convert_to_jxl(
     if lossless {
         cmd.arg("-d").arg("0");
     } else {
-        let q = quality.unwrap_or(85).clamp(1, 100);
-        cmd.arg("-q").arg(q.to_string());
+        let distance = jxl_quality_to_distance(quality.unwrap_or(85));
+        cmd.arg("-d").arg(format!("{:.2}", distance));
     }
 
-    let status = crate::process::run_tracked_status(&mut cmd).map_err(|e| {
+    let output = crate::process::run_tracked_output(&mut cmd).map_err(|e| {
         if crate::process::is_cancelled_error(&e) {
             e
         } else {
-            e.context("cjxl komutu çalıştırılamadı")
+            e.context("Failed to execute cjxl")
         }
     })?;
-    if !status.success() {
-        bail!("{}", crate::i18n::t("err_cjxl_failed"));
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let detail = stderr.trim();
+        if detail.is_empty() {
+            bail!("{}", crate::i18n::t("err_cjxl_failed"));
+        } else {
+            bail!("{}: {}", crate::i18n::t("err_cjxl_failed"), detail);
+        }
     }
 
     pending.commit()
@@ -1129,6 +1144,7 @@ pub fn compress_image_to_size(
     };
 
     let suffix = match target_bytes {
+        bytes if bytes == 20 * 1024 * 1024 => "20mb",
         bytes if bytes == 8 * 1024 * 1024 => "8mb",
         bytes if bytes == 25 * 1024 * 1024 => "25mb",
         _ => "target",
@@ -1297,6 +1313,10 @@ mod tests {
         assert!(is_supported_image_target("png"));
         assert!(is_supported_image_target("webp"));
         assert!(is_supported_image_target("jxl"));
+        assert_eq!(jxl_quality_to_distance(100), 0.0);
+        assert!((jxl_quality_to_distance(90) - 1.0).abs() < 1e-6);
+        assert!((jxl_quality_to_distance(85) - 1.45).abs() < 1e-6);
+        assert!(jxl_quality_to_distance(10) > 6.4 && jxl_quality_to_distance(10) <= 15.0);
         assert!(is_supported_image_target("svg"));
         assert!(is_supported_image_target("ico"));
         assert!(is_supported_image_target("heic"));

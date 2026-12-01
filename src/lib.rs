@@ -8,6 +8,7 @@ pub mod doctor;
 pub mod gui;
 pub mod history;
 pub mod i18n;
+mod i18n_generated;
 pub mod logger;
 pub mod notification;
 pub mod process;

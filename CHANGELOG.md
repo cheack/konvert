@@ -5,6 +5,30 @@ All notable changes to **Konvert** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.2] - 2026-12-01
+
+### Added
+- **RPM Packaging (`.rpm`):** Added `packaging/build-rpm.sh` and automated `x86_64` / `aarch64` `.rpm` release artifacts in GitHub Actions for Fedora and openSUSE.
+- **Trash-Safe Original Cleanup (`--delete-original` / `general.delete_original`):** Moves original input files to the desktop Trash (via `gio trash`, `kioclient`, `trash-put`, or FreeDesktop Trash Spec v1.0 — never permanently deletes) only after a verified, non-empty output is created. Configurable via CLI, `config.toml`, and Qt6 Settings (#2, thanks @Nanainainai).
+- **Skip Matching Extensions (`--skip-same-ext` / `general.skip_same_ext`):** Skips batch/single inputs whose extension already matches the target format (normalizing `.jpg`/`.jpeg`, `.tif`/`.tiff`, `.heic`/`.heif`) while still running transformative actions like `compress`, `resize`, and `strip-metadata` (#2, thanks @Nanainainai).
+- **Output Naming Mode (`--naming replace|append`):** Choose between replacing the extension (`image.jxl`, default) or appending (`image.png.jxl`) across CLI, `config.toml`, and Qt6 Settings (#1, thanks @ben2talk).
+- **Audio Context Menu Targets:** Added `to_opus`, `to_flac`, `to_ogg`, `to_aac`, and `to_m4a` actions to Dolphin, Nemo, Thunar, Nautilus, and the Qt6 Settings Music tab (#1, thanks @ben2talk).
+- **Single-Source i18n & Script Sync:** Unified Rust (`src/i18n_generated.rs`) and Qt6 (`gui/src/translator.h`) translations under `i18n/translations.json` (`scripts/gen-i18n.py --check`) and unified `scripts/uninstall.sh` / `docs/public/uninstall.sh` (`scripts/sync-public-scripts.sh --check`).
+- **Expanded E2E & Parser Tests:** Added real `ffmpeg` audio/video transcode tests, FreeDesktop Trash / same-extension unit tests, and malformed/edge-case tests for magic-byte, XML, DOCX, and UDF parsers.
+
+### Changed
+- **Discord Target Preset Updated to 20 MB:** Updated context menus, Qt6 UI, and default preset to `discord_20mb` (20 MiB) while keeping `discord_8mb` as a compatible CLI alias and auto-migrating existing `config.toml` entries.
+- **Honest Progress Reporting:** Replaced time-based simulated percentages (`15 + 6t`) in `src/dispatcher/` with indeterminate elapsed-time notifications when a delegate does not emit real progress, and deduplicated single/merge worker loops.
+- **Modularized Codebase & Scoped OutputPolicy:** Moved `FORCE_OVERWRITE` and `CREATE_BACKUP` out of global atomics into `ConvertOptions` / scoped `OutputPolicy`, split `gui/src/mainwindow.cpp`, `src/converter/mod.rs`, `src/converter/video.rs`, and `src/dispatcher.rs` into focused submodules, and standardized code comments in English.
+- **Package-First Documentation:** Prioritized AUR, `.deb`, `.rpm`, and AppImage ahead of the inspectable script installer in `README.md` and `README_tr.md`, and documented binary 1024-based size units and MP4 target-size containers.
+
+### Fixed
+- **Lossy JXL Compatibility & Lossless Naming (#1, thanks @ben2talk):** Switched `cjxl` lossy encoding from `-q` to `-d` (Butteraugli distance) with captured stderr error reporting, and removed the `_jxl_lossless` filename suffix so lossless JXL outputs `filename.jxl` by default.
+- **Corrupt ZIP UDF Guard & Temp Hygiene:** Rejected corrupt `PK\x03\x04` archives from falling back to plain-XML UDF reading, moved FFmpeg 2-pass log prefixes into private `0700` temp directories, preserved negative savings in `calculate_savings_pct`, added `curl` to `--doctor`, and untracked `.directory`.
+
+### Community & Thanks
+Thanks to @ben2talk (#1) and @Nanainainai (#2) for detailed bug reports and feature suggestions, and to the r/kde community for packaging and feedback input.
+
 ## [0.5.1] - 2026-11-28
 
 ### Fixed

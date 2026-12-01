@@ -19,8 +19,11 @@ public:
 
     // General
     bool notificationEnabled = true;
-    QString outputDirectory; // boş = giriş dosyasının klasörü
+    QString outputDirectory; // empty = input file directory
     QString language = "auto";
+    QString namingMode = "replace"; // "replace" or "append"
+    bool deleteOriginal = false;
+    bool skipSameExt = false;
 
     // Context Menu Actions
     QStringList enabledActions;

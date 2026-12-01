@@ -142,6 +142,18 @@ pub struct Cli {
     #[arg(short = 'o', long = "output-dir")]
     pub output_dir: Option<PathBuf>,
 
+    /// Output file naming mode: replace (image.jxl) or append (image.png.jxl)
+    #[arg(long = "naming", value_parser = ["replace", "append"])]
+    pub naming: Option<String>,
+
+    /// Move original input files to Trash after successful conversion (never permanently deletes)
+    #[arg(long = "delete-original")]
+    pub delete_original: bool,
+
+    /// Skip input files whose extension already matches the target format
+    #[arg(long = "skip-same-ext")]
+    pub skip_same_ext: bool,
+
     /// Disable desktop system notifications
     #[arg(long = "no-notify")]
     pub no_notify: bool,

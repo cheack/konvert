@@ -1,227 +1,25 @@
+mod hwaccel;
+mod target_size;
+
+pub use hwaccel::{
+    HwAccel, detect_hardware_acceleration, probe_av1_nvenc, probe_av1_vaapi, probe_nvenc,
+    probe_vaapi, probe_vaapi_device, probe_vp9_vaapi, resolve_hwaccel,
+};
+use hwaccel::{active_vaapi_device_path, map_crf_to_63, map_crf_to_vaapi_255, map_svtav1_preset};
+#[cfg(test)]
+use target_size::{
+    build_target_size_command, build_target_size_pass1_command, build_target_size_pass2_command,
+    calculate_video_bitrates,
+};
+pub use target_size::{
+    compress_video_to_size, compress_video_to_size_with_progress, get_video_duration,
+};
+
 use anyhow::{Context, Result, bail};
 use std::fs;
 use std::io::{BufRead, Read};
 use std::path::{Path, PathBuf};
 use std::process::{ChildStderr, Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum HwAccel {
-    Nvenc,
-    Vaapi,
-    #[default]
-    None,
-}
-
-static DETECTED_HWACCEL: std::sync::OnceLock<HwAccel> = std::sync::OnceLock::new();
-static DETECTED_NVENC: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-static DETECTED_VAAPI_NODE: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
-static DETECTED_VP9_VAAPI: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-static DETECTED_AV1_NVENC: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-static DETECTED_AV1_VAAPI: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-
-fn probe_nvenc_encoder(encoder: &str) -> bool {
-    let has_nvidia = Path::new("/dev/nvidia0").exists()
-        || Path::new("/dev/nvidiactl").exists()
-        || Path::new("/dev/nvhost-ctrl").exists();
-    if !has_nvidia {
-        return false;
-    }
-    let status = Command::new("ffmpeg")
-        .args([
-            "-nostdin",
-            "-loglevel",
-            "error",
-            "-f",
-            "lavfi",
-            "-i",
-            "color=c=black:s=256x256:d=0.04",
-            "-c:v",
-            encoder,
-            "-f",
-            "null",
-            "-",
-        ])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    matches!(status, Ok(s) if s.success())
-}
-
-fn collect_dri_render_nodes() -> Vec<PathBuf> {
-    let mut nodes: Vec<PathBuf> = fs::read_dir("/dev/dri")
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|entry| {
-            let name = entry.file_name();
-            let s = name.to_string_lossy();
-            if s.starts_with("renderD") {
-                Some(entry.path())
-            } else {
-                None
-            }
-        })
-        .collect();
-    nodes.sort();
-    nodes
-}
-
-fn probe_vaapi_encoder_on_node(node: &Path, encoder: &str, extra_args: &[&str]) -> bool {
-    let mut cmd = Command::new("ffmpeg");
-    cmd.args(["-nostdin", "-loglevel", "error", "-vaapi_device"])
-        .arg(node)
-        .args([
-            "-f",
-            "lavfi",
-            "-i",
-            "color=c=black:s=256x256:d=0.04",
-            "-vf",
-            "format=nv12,hwupload",
-            "-c:v",
-            encoder,
-        ])
-        .args(extra_args)
-        .args(["-f", "null", "-"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    matches!(cmd.status(), Ok(s) if s.success())
-}
-
-pub fn probe_nvenc() -> bool {
-    *DETECTED_NVENC.get_or_init(|| probe_nvenc_encoder("h264_nvenc"))
-}
-
-pub fn probe_av1_nvenc() -> bool {
-    *DETECTED_AV1_NVENC.get_or_init(|| probe_nvenc() && probe_nvenc_encoder("av1_nvenc"))
-}
-
-pub fn probe_vaapi_device() -> Option<&'static Path> {
-    DETECTED_VAAPI_NODE
-        .get_or_init(|| {
-            collect_dri_render_nodes()
-                .into_iter()
-                .find(|node| probe_vaapi_encoder_on_node(node, "h264_vaapi", &[]))
-        })
-        .as_deref()
-}
-
-pub fn probe_vaapi() -> bool {
-    probe_vaapi_device().is_some()
-}
-
-pub fn probe_vp9_vaapi() -> bool {
-    *DETECTED_VP9_VAAPI.get_or_init(|| {
-        let Some(node) = probe_vaapi_device() else {
-            return false;
-        };
-        probe_vaapi_encoder_on_node(
-            node,
-            "vp9_vaapi",
-            &["-rc_mode", "CQP", "-global_quality", "128"],
-        )
-    })
-}
-
-pub fn probe_av1_vaapi() -> bool {
-    *DETECTED_AV1_VAAPI.get_or_init(|| {
-        let Some(node) = probe_vaapi_device() else {
-            return false;
-        };
-        probe_vaapi_encoder_on_node(
-            node,
-            "av1_vaapi",
-            &["-rc_mode", "CQP", "-global_quality", "128"],
-        )
-    })
-}
-
-pub fn detect_hardware_acceleration() -> HwAccel {
-    *DETECTED_HWACCEL.get_or_init(|| {
-        if probe_nvenc() {
-            crate::logger::info("Hardware acceleration detected: NVIDIA NVENC");
-            HwAccel::Nvenc
-        } else if probe_vaapi() {
-            crate::logger::info("Hardware acceleration detected: VA-API");
-            HwAccel::Vaapi
-        } else {
-            crate::logger::info("No hardware acceleration detected; using CPU software encoders");
-            HwAccel::None
-        }
-    })
-}
-
-/// Kanonik 0-51 (x264) CRF ölçeğini 0-63 (libvpx-vp9 / libsvtav1) ölçeğine dönüştürür.
-fn map_crf_to_63(crf: u8) -> u8 {
-    ((crf.min(51) as f32 * 63.0) / 51.0)
-        .round()
-        .clamp(0.0, 63.0) as u8
-}
-
-/// Kanonik 0-51 (x264) CRF ölçeğini VA-API VP9/AV1 için 1-255 global_quality ölçeğine dönüştürür.
-fn map_crf_to_vaapi_255(crf: u8) -> u8 {
-    ((crf.min(51) as f32 / 51.0) * 255.0)
-        .round()
-        .clamp(1.0, 255.0) as u8
-}
-
-/// x264 önayar adlarını veya sayısal 0-13 değerlerini libsvtav1 tam sayı önayarına çevirir.
-fn map_svtav1_preset(preset: Option<&str>) -> String {
-    let Some(raw) = preset.map(str::trim).filter(|s| !s.is_empty()) else {
-        return "6".to_string();
-    };
-    let lower = raw.to_ascii_lowercase();
-    if let Ok(n) = lower.parse::<u8>()
-        && n <= 13
-    {
-        return n.to_string();
-    }
-    match lower.as_str() {
-        "ultrafast" => "12",
-        "superfast" => "10",
-        "veryfast" => "8",
-        "faster" => "7",
-        "fast" => "6",
-        "medium" => "6",
-        "slow" => "4",
-        "slower" => "3",
-        "veryslow" => "2",
-        _ => "6",
-    }
-    .to_string()
-}
-
-fn active_vaapi_device_path() -> &'static Path {
-    probe_vaapi_device().unwrap_or_else(|| Path::new("/dev/dri/renderD128"))
-}
-
-pub fn resolve_hwaccel(mode_opt: Option<&str>) -> HwAccel {
-    match mode_opt.map(|s| s.trim().to_lowercase()).as_deref() {
-        Some("nvenc") => {
-            if probe_nvenc() {
-                HwAccel::Nvenc
-            } else {
-                crate::logger::warn(
-                    "NVENC requested but not supported on this device, falling back to CPU",
-                );
-                HwAccel::None
-            }
-        }
-        Some("vaapi") => {
-            if probe_vaapi() {
-                HwAccel::Vaapi
-            } else {
-                crate::logger::warn(
-                    "VA-API requested but not supported on this device, falling back to CPU",
-                );
-                HwAccel::None
-            }
-        }
-        Some("none") | Some("cpu") => HwAccel::None,
-        Some("auto") | None | Some("") => detect_hardware_acceleration(),
-        _ => detect_hardware_acceleration(),
-    }
-}
 
 pub fn is_supported_video_target(target: &str) -> bool {
     matches!(
@@ -231,8 +29,6 @@ pub fn is_supported_video_target(target: &str) -> bool {
 }
 
 pub type VideoProgressFn<'a> = &'a mut (dyn FnMut(i32, &str) + 'a);
-
-static TWO_PASS_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 fn spawn_stderr_collector(mut stderr: ChildStderr) -> std::thread::JoinHandle<String> {
     std::thread::spawn(move || {
@@ -1032,402 +828,6 @@ pub fn strip_video_metadata(
     pending.commit()
 }
 
-pub fn get_video_duration(input_path: &Path) -> Result<f64> {
-    let output = Command::new("ffprobe")
-        .arg("-v")
-        .arg("error")
-        .arg("-show_entries")
-        .arg("format=duration")
-        .arg("-of")
-        .arg("default=noprint_wrappers=1:nokey=1")
-        .arg(input_path)
-        .output()
-        .with_context(|| "ffprobe çalıştırılamadı")?;
-
-    if !output.status.success() {
-        bail!(
-            "{}: {}",
-            crate::i18n::t("err_video_duration"),
-            input_path.display()
-        );
-    }
-
-    let s = String::from_utf8_lossy(&output.stdout);
-    let duration: f64 = s
-        .trim()
-        .parse()
-        .with_context(|| "Video süresi çözümlenemedi")?;
-    if !duration.is_finite() || duration <= 0.0 {
-        bail!("{}: {}", crate::i18n::t("err_invalid_duration"), duration);
-    }
-    Ok(duration)
-}
-
-pub fn calculate_video_bitrates(
-    target_bytes: u64,
-    duration: f64,
-) -> Result<(u32, u32, &'static str)> {
-    if target_bytes == 0 {
-        bail!("{}", crate::i18n::t("err_target_size_zero"));
-    }
-    if !duration.is_finite() || duration <= 0.0 {
-        bail!("{}: {}", crate::i18n::t("err_invalid_duration"), duration);
-    }
-
-    let target_mb = (target_bytes as f64) / (1024.0 * 1024.0);
-    let available_bits = (target_bytes as f64) * 8.0 * 0.95;
-    let total_kbps = ((available_bits / duration) / 1000.0) as u32;
-
-    // Minimum 114 kbps (50 video + 64 audio) gerekir, altı hedef boyutu garanti edemez
-    if total_kbps < 114 {
-        bail!(
-            "{}: {:.0}s -> {:.1} MB",
-            crate::i18n::t("err_target_size_not_reached"),
-            duration,
-            target_mb
-        );
-    }
-
-    let audio_kbps: u32 = if total_kbps < 300 {
-        64
-    } else if total_kbps < 800 {
-        96
-    } else {
-        128
-    };
-
-    let video_kbps = if total_kbps > audio_kbps + 50 {
-        total_kbps - audio_kbps
-    } else {
-        50
-    };
-
-    // Sonek yalnızca tam preset hedeflerinde sabit; ara boyutlar `target_size`.
-    let suffix = if target_bytes == 8 * 1024 * 1024 {
-        "discord_8mb"
-    } else if target_bytes == 25 * 1024 * 1024 {
-        "email_25mb"
-    } else {
-        "target_size"
-    };
-
-    Ok((video_kbps, audio_kbps, suffix))
-}
-
-fn target_size_scale_filter(video_kbps: u32) -> Option<&'static str> {
-    if video_kbps < 400 {
-        Some(
-            "scale=w='min(iw,854)':h='min(ih,480)':force_original_aspect_ratio=decrease:force_divisible_by=2",
-        )
-    } else if video_kbps < 900 {
-        Some(
-            "scale=w='min(iw,1280)':h='min(ih,720)':force_original_aspect_ratio=decrease:force_divisible_by=2",
-        )
-    } else {
-        None
-    }
-}
-
-struct PassLogGuard {
-    prefix: PathBuf,
-}
-
-impl Drop for PassLogGuard {
-    fn drop(&mut self) {
-        let base = self.prefix.display().to_string();
-        for suffix in ["-0.log", "-0.log.mbtree", "-0.log.temp"] {
-            let _ = fs::remove_file(format!("{}{}", base, suffix));
-        }
-    }
-}
-
-fn configure_cpu_target_size_base(input_path: &Path, video_kbps: u32) -> Command {
-    let mut cmd = Command::new("ffmpeg");
-    cmd.arg("-y")
-        .arg("-i")
-        .arg(input_path)
-        .arg("-threads")
-        .arg(crate::converter::ffmpeg_threads().to_string())
-        .arg("-c:v")
-        .arg("libx264")
-        .arg("-b:v")
-        .arg(format!("{}k", video_kbps))
-        .arg("-maxrate")
-        .arg(format!("{}k", (video_kbps as f64 * 1.25) as u32))
-        .arg("-bufsize")
-        .arg(format!("{}k", video_kbps * 2))
-        .arg("-preset")
-        .arg("medium")
-        .arg("-pix_fmt")
-        .arg("yuv420p");
-
-    if let Some(scale) = target_size_scale_filter(video_kbps) {
-        cmd.arg("-vf").arg(scale);
-    }
-    cmd
-}
-
-fn build_target_size_pass1_command(
-    input_path: &Path,
-    pass_log_prefix: &Path,
-    video_kbps: u32,
-) -> Command {
-    let mut cmd = configure_cpu_target_size_base(input_path, video_kbps);
-    cmd.args(["-pass", "1", "-passlogfile"])
-        .arg(pass_log_prefix)
-        .args(["-an", "-f", "null", "/dev/null"]);
-    cmd
-}
-
-fn build_target_size_pass2_command(
-    input_path: &Path,
-    output_path: &Path,
-    pass_log_prefix: &Path,
-    video_kbps: u32,
-    audio_kbps: u32,
-) -> Command {
-    let mut cmd = configure_cpu_target_size_base(input_path, video_kbps);
-    cmd.args(["-pass", "2", "-passlogfile"])
-        .arg(pass_log_prefix)
-        .args(["-movflags", "+faststart", "-c:a", "aac", "-b:a"])
-        .arg(format!("{}k", audio_kbps))
-        .arg(output_path);
-    cmd
-}
-
-fn build_target_size_command(
-    input_path: &Path,
-    output_path: &Path,
-    video_kbps: u32,
-    audio_kbps: u32,
-    hwaccel: HwAccel,
-) -> Command {
-    let scale_filter = target_size_scale_filter(video_kbps);
-    if hwaccel == HwAccel::None {
-        let mut cmd = configure_cpu_target_size_base(input_path, video_kbps);
-        cmd.args(["-movflags", "+faststart", "-c:a", "aac", "-b:a"])
-            .arg(format!("{}k", audio_kbps))
-            .arg(output_path);
-        return cmd;
-    }
-
-    let mut cmd = Command::new("ffmpeg");
-    cmd.arg("-y");
-
-    if hwaccel == HwAccel::Vaapi {
-        cmd.arg("-vaapi_device").arg(active_vaapi_device_path());
-    }
-
-    cmd.arg("-i")
-        .arg(input_path)
-        .arg("-threads")
-        .arg(crate::converter::ffmpeg_threads().to_string());
-
-    match hwaccel {
-        HwAccel::Nvenc => {
-            if let Some(scale) = scale_filter {
-                cmd.arg("-vf").arg(scale);
-            }
-            cmd.arg("-c:v")
-                .arg("h264_nvenc")
-                .arg("-preset")
-                .arg("p4")
-                .arg("-b:v")
-                .arg(format!("{}k", video_kbps))
-                .arg("-maxrate")
-                .arg(format!("{}k", (video_kbps as f64 * 1.25) as u32))
-                .arg("-bufsize")
-                .arg(format!("{}k", video_kbps * 2))
-                .arg("-pix_fmt")
-                .arg("yuv420p");
-        }
-        HwAccel::Vaapi => {
-            let vf = if let Some(scale) = scale_filter {
-                format!("{},format=nv12,hwupload", scale)
-            } else {
-                "format=nv12,hwupload".to_string()
-            };
-            cmd.arg("-vf")
-                .arg(vf)
-                .arg("-c:v")
-                .arg("h264_vaapi")
-                .arg("-b:v")
-                .arg(format!("{}k", video_kbps))
-                .arg("-maxrate")
-                .arg(format!("{}k", (video_kbps as f64 * 1.25) as u32));
-        }
-        HwAccel::None => unreachable!(),
-    }
-
-    cmd.args(["-movflags", "+faststart"])
-        .arg("-c:a")
-        .arg("aac")
-        .arg("-b:a")
-        .arg(format!("{}k", audio_kbps))
-        .arg(output_path);
-    cmd
-}
-
-#[allow(dead_code)]
-pub fn compress_video_to_size(
-    input_path: &Path,
-    target_bytes: u64,
-    custom_output_dir: Option<&Path>,
-) -> Result<PathBuf> {
-    compress_video_to_size_with_progress(input_path, target_bytes, custom_output_dir, None, None)
-}
-
-pub fn compress_video_to_size_with_progress(
-    input_path: &Path,
-    target_bytes: u64,
-    custom_output_dir: Option<&Path>,
-    hwaccel_mode: Option<&str>,
-    mut on_progress: Option<VideoProgressFn<'_>>,
-) -> Result<PathBuf> {
-    if target_bytes == 0 {
-        bail!("{}", crate::i18n::t("err_target_size_zero"));
-    }
-
-    let current_bytes = fs::metadata(input_path).map(|m| m.len()).unwrap_or(0);
-    if current_bytes == 0 {
-        bail!(
-            "{}: {}",
-            crate::i18n::t("err_file_empty_or_unreadable"),
-            input_path.display()
-        );
-    }
-
-    if current_bytes <= target_bytes {
-        bail!(
-            "{} ({} <= {}).",
-            crate::i18n::t("err_file_already_smaller"),
-            crate::history::format_bytes(current_bytes),
-            crate::history::format_bytes(target_bytes)
-        );
-    }
-
-    let duration = get_video_duration(input_path)?;
-    let (initial_video_kbps, audio_kbps, suffix) =
-        calculate_video_bitrates(target_bytes, duration)?;
-
-    let output_path =
-        crate::converter::claim_output_path(crate::converter::determine_suffixed_output_path(
-            input_path,
-            suffix,
-            "mp4",
-            custom_output_dir,
-        ));
-    crate::converter::ensure_parent_dir(&output_path)?;
-    let pending = crate::converter::PendingOutput::new(&output_path);
-
-    let mut effective_hwaccel = resolve_hwaccel(hwaccel_mode);
-
-    // Tek geçiş hedefi aşabilir: çıktıyı ölç, aşarsa bit hızını düşürüp
-    // en fazla 3 kez dene (hedef boyut sözleşmesi).
-    let mut video_kbps = initial_video_kbps;
-    let mut best_size: Option<u64> = None;
-
-    for attempt in 0..3 {
-        if attempt > 0 {
-            video_kbps = (video_kbps as f64 * 0.8).round() as u32;
-            if video_kbps < 50 {
-                break;
-            }
-        }
-
-        if effective_hwaccel == HwAccel::None {
-            let pass_id = TWO_PASS_COUNTER.fetch_add(1, Ordering::Relaxed);
-            let pass_log_prefix = std::env::temp_dir().join(format!(
-                "konvert_2pass_{}_{}_{}",
-                std::process::id(),
-                pass_id,
-                attempt
-            ));
-            let _guard = PassLogGuard {
-                prefix: pass_log_prefix.clone(),
-            };
-            let pass1_cmd =
-                build_target_size_pass1_command(input_path, &pass_log_prefix, video_kbps);
-            match run_ffmpeg_command::<fn(i32, &str)>(pass1_cmd, Some(duration), None) {
-                Ok(()) => {
-                    let pass2_cmd = build_target_size_pass2_command(
-                        input_path,
-                        pending.path(),
-                        &pass_log_prefix,
-                        video_kbps,
-                        audio_kbps,
-                    );
-                    let prog_cb = on_progress.as_deref_mut();
-                    run_ffmpeg_command(pass2_cmd, Some(duration), prog_cb)?;
-                }
-                Err(err) if crate::process::is_cancelled_error(&err) => return Err(err),
-                Err(_) => {
-                    crate::logger::warn(
-                        "Two-pass analysis failed, falling back to single-pass CPU bitrate encoding...",
-                    );
-                    let single_cmd = build_target_size_command(
-                        input_path,
-                        pending.path(),
-                        video_kbps,
-                        audio_kbps,
-                        HwAccel::None,
-                    );
-                    let prog_cb = on_progress.as_deref_mut();
-                    run_ffmpeg_command(single_cmd, Some(duration), prog_cb)?;
-                }
-            }
-        } else {
-            let cmd = build_target_size_command(
-                input_path,
-                pending.path(),
-                video_kbps,
-                audio_kbps,
-                effective_hwaccel,
-            );
-            let prog_cb = on_progress.as_deref_mut();
-            let res = run_ffmpeg_command(cmd, Some(duration), prog_cb);
-            if let Err(err) = res {
-                if crate::process::is_cancelled_error(&err) {
-                    return Err(err);
-                }
-                crate::logger::warn(
-                    "Hardware acceleration failed for target size compression, falling back to CPU encoder...",
-                );
-                effective_hwaccel = HwAccel::None;
-                let fallback_cmd = build_target_size_command(
-                    input_path,
-                    pending.path(),
-                    video_kbps,
-                    audio_kbps,
-                    HwAccel::None,
-                );
-                let prog_cb2 = on_progress.as_deref_mut();
-                run_ffmpeg_command(fallback_cmd, Some(duration), prog_cb2)?;
-            }
-        }
-
-        let Ok(meta) = fs::metadata(pending.path()) else {
-            continue;
-        };
-        let size = meta.len();
-        if size <= target_bytes {
-            return pending.commit();
-        }
-        best_size = Some(best_size.map_or(size, |best| best.min(size)));
-    }
-
-    drop(pending);
-    if let Some(size) = best_size {
-        bail!(
-            "{}: {} -> {}",
-            crate::i18n::t("err_target_size_not_reached"),
-            crate::history::format_bytes(target_bytes),
-            crate::history::format_bytes(size)
-        );
-    }
-    bail!("{}", crate::i18n::t("err_video_target_size_failed"))
-}
-
 pub fn web_optimize_video(input_path: &Path, custom_output_dir: Option<&Path>) -> Result<PathBuf> {
     let output_path =
         crate::converter::claim_output_path(crate::converter::determine_suffixed_output_path(
@@ -1751,5 +1151,73 @@ mod tests {
         assert!(nv_args.windows(2).any(|w| w == ["-rc", "vbr"]));
         assert!(nv_args.windows(2).any(|w| w == ["-b:v", "0"]));
         assert!(nv_args.windows(2).any(|w| w == ["-cq:v", "23"]));
+    }
+
+    #[test]
+    fn test_video_real_e2e_transcode_gif_extract_audio_and_strip() {
+        if !crate::deps::command_exists("ffmpeg") || !crate::deps::command_exists("ffprobe") {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "konvert_video_e2e_{}_{}",
+            std::process::id(),
+            chrono::Local::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src_mp4 = dir.join("clip.mp4");
+
+        let synth = Command::new("ffmpeg")
+            .args([
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=duration=1:size=64x64:rate=10",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=1",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-shortest",
+            ])
+            .arg(&src_mp4)
+            .output()
+            .unwrap();
+        if !synth.status.success() {
+            let _ = fs::remove_dir_all(&dir);
+            return;
+        }
+
+        let dur = get_video_duration(&src_mp4).unwrap();
+        assert!((0.5..=2.0).contains(&dur), "unexpected duration: {}", dur);
+
+        let mkv = convert_video_with_progress(
+            &src_mp4,
+            "mkv",
+            Some(28),
+            Some("ultrafast"),
+            false,
+            Some("cpu"),
+            Some(&dir),
+            None,
+        )
+        .unwrap();
+        assert!(mkv.exists() && fs::metadata(&mkv).unwrap().len() > 0);
+
+        let gif = convert_to_gif(&src_mp4, Some(&dir), 1.0, 8).unwrap();
+        assert!(gif.exists() && fs::metadata(&gif).unwrap().len() > 0);
+
+        let mp3 = extract_audio(&src_mp4, Some(&dir)).unwrap();
+        assert!(mp3.exists() && fs::metadata(&mp3).unwrap().len() > 0);
+
+        let clean = strip_video_metadata(&src_mp4, Some(&dir)).unwrap();
+        assert!(clean.exists() && fs::metadata(&clean).unwrap().len() > 0);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

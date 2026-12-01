@@ -339,7 +339,8 @@ pub struct JobProgressUpdate<'a> {
     pub headline: &'a str,
     pub source_value: &'a str,
     pub target_value: &'a str,
-    pub percent: i32,
+    /// `Some(0..=100)` for determinate progress, `None` for indeterminate/busy state.
+    pub percent: Option<i32>,
     pub detail_text: Option<&'a str>,
     pub batch_progress: Option<(u64, u64)>,
 }
@@ -357,12 +358,15 @@ pub fn format_job_fallback_body(
     )
 }
 
-fn resolve_job_metrics(percent: i32, detail_text: Option<&str>) -> (i32, String) {
-    let clamped = percent.clamp(0, 100);
+fn resolve_job_metrics(percent: Option<i32>, detail_text: Option<&str>) -> (Option<i32>, String) {
+    let clamped = percent.map(|p| p.clamp(0, 100));
     let detail = detail_text
         .filter(|s| !s.is_empty())
         .map(ToString::to_string)
-        .unwrap_or_else(|| format!("{}%", clamped));
+        .unwrap_or_else(|| match clamped {
+            Some(p) => format!("{}%", p),
+            None => "...".to_string(),
+        });
     (clamped, detail)
 }
 
@@ -371,7 +375,7 @@ fn apply_kde_job_update(
     update: &JobProgressUpdate<'_>,
     source_label: &str,
     target_label: &str,
-    clamped: i32,
+    clamped: Option<i32>,
     detail: &str,
 ) {
     job.set_description_field(0, source_label, update.source_value);
@@ -383,7 +387,9 @@ fn apply_kde_job_update(
     if let Some((processed, total)) = update.batch_progress {
         job.set_amount(processed, total, "files");
     }
-    job.set_percent(clamped);
+    if let Some(pct) = clamped {
+        job.set_percent(pct);
+    }
 }
 
 pub struct ProgressSession {
@@ -502,18 +508,21 @@ impl Notifier {
             &detail,
         );
 
-        let handle = Notification::new()
+        let mut notif = Notification::new();
+        notif
             .appname("Konvert")
             .summary(&summary)
             .body(&body)
             .icon("konvert-symbolic")
             .timeout(Timeout::Never)
             .hint(Hint::Resident(true))
-            .hint(Hint::CustomInt("value".into(), clamped))
-            .hint(Hint::CustomInt("x-kde-progress".into(), clamped))
-            .hint(Hint::Custom("x-kde-progress-text".into(), detail))
-            .show()
-            .ok();
+            .hint(Hint::Custom("x-kde-progress-text".into(), detail));
+        if let Some(pct) = clamped {
+            notif
+                .hint(Hint::CustomInt("value".into(), pct))
+                .hint(Hint::CustomInt("x-kde-progress".into(), pct));
+        }
+        let handle = notif.show().ok();
 
         Some(ProgressSession {
             kde_job: None,
@@ -546,8 +555,10 @@ impl Notifier {
                 h.body(&body);
                 h.icon("konvert-symbolic");
                 h.timeout(Timeout::Never);
-                h.hint(Hint::CustomInt("value".into(), clamped));
-                h.hint(Hint::CustomInt("x-kde-progress".into(), clamped));
+                if let Some(pct) = clamped {
+                    h.hint(Hint::CustomInt("value".into(), pct));
+                    h.hint(Hint::CustomInt("x-kde-progress".into(), pct));
+                }
                 h.hint(Hint::Custom("x-kde-progress-text".into(), detail));
                 let _ = h.update();
             }
@@ -687,7 +698,7 @@ mod tests {
             headline: "Converting: WEBM",
             source_value: "clip.mp4 (21.0 MB)",
             target_value: "WEBM",
-            percent: 25,
+            percent: Some(25),
             detail_text: Some("25%"),
             batch_progress: None,
         });

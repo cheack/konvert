@@ -48,10 +48,7 @@
 Saniyeler içinde kullanmaya başlayın:
 
 ```bash
-# 1. Evrensel kurulum betiği ile kurun
-curl -sSL https://enesehs.dev/konvert/install.sh | bash
-
-# Veya AUR üzerinden kurun (Arch Linux)
+# 1. Kurulum (Arch AUR veya GitHub Releases üzerinden .deb / .rpm / AppImage)
 yay -S konvert-bin
 
 # 2. Herhangi bir dosyayı anında dönüştürün veya optimize edin (CLI veya sağ tık ile)
@@ -69,8 +66,8 @@ Gizli dosyalarınızı çevrimiçi dönüştürücü sitelerine yüklemekten, ta
 
 * <img src="assets/icons/konvert-shield.svg" width="16" height="16" align="absmiddle" /> **Sıfır Telemetri & %100 Gizlilik:** Her bir bayt yalnızca yerel donanımınızda işlenir; tüm dönüştürmeler sıfır telemetri ile %100 çevrimdışı çalışır (ağ bağlantısı yalnızca kullanıcı açıkça `--check-update` çalıştırırsa kurulur).
 * <img src="assets/icons/konvert-layers.svg" width="16" height="16" align="absmiddle" /> **Yerel Sağ Tık Menüleri:** **KDE Dolphin**, **Cinnamon Nemo**, **XFCE Thunar** ve **GNOME Nautilus** üzerinde doğrudan sağ tıklayarak dönüştürün.
-* <img src="assets/icons/konvert-zap.svg" width="16" height="16" align="absmiddle" /> **Rust 2024 & Rayon Paralelliği:** Sıfır GC duraklaması ve ~25 MB bellek kullanımıyla çok çekirdekli paralel toplu işleme.
-* <img src="assets/icons/konvert-compress.svg" width="16" height="16" align="absmiddle" /> **Matematiksel Hedef Boyutlandırma:** Medyayı kesin boyut sınırlarına (Discord 8 MB, E-posta 25 MB) otomatik ayar arayışıyla sığdırın.
+* <img src="assets/icons/konvert-zap.svg" width="16" height="16" align="absmiddle" /> **Yerel Paralel Orkestratör:** Boşta 0 MB arka plan servisi ve ~25 MB taban RSS ile çok çekirdekli Rust + Rayon toplu işleme (`--jobs`).
+* <img src="assets/icons/konvert-compress.svg" width="16" height="16" align="absmiddle" /> **Matematiksel Hedef Boyutlandırma:** Videoları (iki geçişli H.264/AAC `.mp4`) ve görselleri ikili MiB sınırlarına (Discord 20 MiB, E-posta 25 MiB veya özel `--target-size`) otomatik sığdırın.
 * <img src="assets/icons/konvert-monitor.svg" width="16" height="16" align="absmiddle" /> **Canlı D-Bus İlerleme Bildirimleri:** Masaüstü bildirim merkezinizde dinamik animasyonlu ilerleme çubuğu ve anlık kalan süre (ETA) tahmini.
 * <img src="assets/icons/konvert-scaling.svg" width="16" height="16" align="absmiddle" /> **Görsel Geçmiş ve Tasarruf Takibi:** Toplam disk alanı tasarrufunu izleyin, 80×80 küçük resim önizlemelerine bakın ve dosyaları tek tıkla açın.
 
@@ -91,7 +88,7 @@ AMD Ryzen 7 7800X3D (8 çekirdek / 16 iş parçacığı) üzerinde [`scripts/ben
 | **JPEG (`.jpg`)** | `-q 90` | 2.2 MB | **%82.3** | 194 ms (`magick`) | **187 ms** (`image-rs`) | **1.52 sn** (Seriye göre ~6.2×) |
 | **Unix Boru Hattı (`-`)** | Stdin -> Stdout (1080p) | Akış | — | — | **152 ms** gecikme | — |
 
-- **Sıfır Ara Katman Yükü:** JPEG çıktıları harici süreç açmadan bellekte Rust `image-rs` (`JpegEncoder`) ile işlenir. WebP, JXL, video ve belgelerde kabuk masrafı olmadan yerel araçlar (`magick`, `cjxl`, `ffmpeg`) çağrılır. 50 dosyada Rayon (`-j 8`), tek iş parçacıklı kodlayıcılarda ~6.2–6.5× hızlanma sağlar (`cjxl` dahili çoklu iş parçacığı kullanır).
+- **Doğrudan Yerel Orkestrasyon:** JPEG çıktıları harici süreç açmadan bellekte Rust `image-rs` (`JpegEncoder`) ile işlenir. WebP, JXL, video, ses ve belgelerde kabuk sarmalayıcı olmadan POSIX `exec` ile yerel araçlar (`magick`, `cjxl`, `ffmpeg`, `gs`) çağrılır. 50 dosyada Rayon (`-j 8`), tek iş parçacıklı kodlayıcılarda ~6.2–6.5× hızlanma sağlar (`cjxl` dahili çoklu iş parçacığı kullanır).
 - **Düşük Bellek İzi:** Rust çekirdek süreci için ~24–28 MB taban RSS (Electron/JVM yok). 4K video veya büyük PDF işlemlerindeki tepe bellek kullanımını FFmpeg ve Ghostscript alt süreçleri belirler.
 
 ### Kalite ve Sadakat (1080p Referans Medya)
@@ -179,7 +176,7 @@ AMD Ryzen 7 7800X3D (8 çekirdek / 16 iş parçacığı) üzerinde [`scripts/ben
 | Özellik | Açıklama |
 |---|---|
 | <img src="assets/icons/konvert-layers.svg" width="16" height="16" align="absmiddle" /> **Çoklu Masaüstü Desteği** | Dolphin, Nemo, Thunar ve Nautilus için MIME türü kirliliği yaratmayan Fotoğraf, Video, Müzik ve Belge bağlam eylemleri. |
-| <img src="assets/icons/konvert-zap.svg" width="16" height="16" align="absmiddle" /> **Rust 2024 Rayon Motoru** | Yapılandırılabilir iş parçacığı bütçeleri (`--jobs`), sıfır GC duraklaması ve LTO optimizasyonlu ikili dosya ile paralel toplu işleme. |
+| <img src="assets/icons/konvert-zap.svg" width="16" height="16" align="absmiddle" /> **Paralel Yerel Orkestratör** | Yapılandırılabilir iş parçacığı bütçeleri (`--jobs`), doğrudan POSIX `exec` işlem hatları ve LTO optimizasyonlu ikili dosya ile paralel toplu işleme. |
 | <img src="assets/icons/konvert-compress.svg" width="16" height="16" align="absmiddle" /> **Hazır ve Özel Profiller** | Yerleşik profiller (`web`, `balanced`, `archive`, `lossless`) ve `config.toml` dosyasına kaydedilen özel profil yönetimi (`--save-profile <isim>`). |
 | <img src="assets/icons/konvert-terminal.svg" width="16" height="16" align="absmiddle" /> **Unix Boru Hattı Akışı (`-`)** | Kabuk boru hatları (pipeline) için otomatik sihirli bayt format tespiti ile doğrudan stdin/stdout akış desteği. |
 | <img src="assets/icons/konvert-shield.svg" width="16" height="16" align="absmiddle" /> **Atomik Veri Güvenliği** | Geçici `.part` dosyaları ile atomik yazma, çakışma koruması (`_2`, `_3`) ve isteğe bağlı `.bak` yedekleme (`--backup`). |
@@ -191,37 +188,7 @@ AMD Ryzen 7 7800X3D (8 çekirdek / 16 iş parçacığı) üzerinde [`scripts/ben
 
 ## Kurulum
 
-### Yöntem 1: Evrensel Tek Satır Kurucu (Önerilen)
-
-En güncel derlenmiş ikili dosyayı, simgeleri, kabuk tamamlamalarını ve dosya yöneticisi bağlam menülerini kurar:
-
-```bash
-curl -sSL https://enesehs.dev/konvert/install.sh | bash
-```
-
-> [!TIP]
-> **Çalıştırmadan önce denetleyin:** Kurulum betiğini [`docs/public/install.sh`](docs/public/install.sh) adresinden inceleyebilir veya sağlama toplamını doğrulayabilirsiniz:
-> ```bash
-> curl -sSL https://enesehs.dev/konvert/install.sh -o /tmp/install.sh
-> curl -sSL https://enesehs.dev/konvert/install.sh.sha256 -o /tmp/install.sh.sha256
-> (cd /tmp && sha256sum -c install.sh.sha256)
-> bash /tmp/install.sh
-> ```
-
-### Yöntem 2: Debian / Ubuntu (.deb Paketi)
-
-[GitHub Releases](https://github.com/enesehs/konvert/releases) sayfasından `.deb` paketini indirin veya yerel olarak derleyin:
-
-```bash
-# İndirilen paketi kurun:
-sudo dpkg -i konvert_*.deb
-sudo apt-get install -f
-
-# Veya depodan derleyin:
-./packaging/build-deb.sh
-```
-
-### Yöntem 3: Arch Linux / AUR
+### Yöntem 1: Arch Linux / AUR (Önerilen)
 
 ```bash
 # Hazır derlenmiş ikili paket (en hızlı)
@@ -235,6 +202,34 @@ yay -S konvert
 # Veya PKGBUILD ile yerelden derleyin:
 cd packaging
 makepkg -si
+```
+
+### Yöntem 2: Debian / Ubuntu (`.deb` Paketi)
+
+[GitHub Releases](https://github.com/enesehs/konvert/releases/latest) sayfasından `.deb` paketini indirin veya yerel olarak derleyin:
+
+```bash
+# İndirilen paketi kurun:
+sudo dpkg -i konvert_*.deb
+sudo apt-get install -f
+
+# Veya depodan derleyin:
+./packaging/build-deb.sh
+```
+
+### Yöntem 3: Fedora / openSUSE (`.rpm` Paketi)
+
+[GitHub Releases](https://github.com/enesehs/konvert/releases/latest) sayfasından `.rpm` paketini indirin veya yerel olarak derleyin:
+
+```bash
+# Fedora / RHEL tabanlı:
+sudo dnf install ./konvert-*.rpm
+
+# openSUSE:
+sudo zypper install ./konvert-*.rpm
+
+# Veya depodan derleyin:
+./packaging/build-rpm.sh
 ```
 
 ### Yöntem 4: Bağımsız AppImage
@@ -263,6 +258,18 @@ cd konvert
 ./scripts/install.sh
 ```
 
+### Alternatif: Betik Kurucu (Çalıştırmadan Önce Denetleyin)
+
+Yukarıdaki paket formatlarının uygun olmadığı dağıtımlar için kurulum betiğini indirip inceleyebilir ve SHA-256 özetini doğruladıktan sonra çalıştırabilirsiniz. `enesehs.dev/konvert/install.sh` adresindeki betik doğrudan bu repodaki [`docs/public/install.sh`](docs/public/install.sh) dosyasından yayınlanır (GitHub Release arşivini doğrular ve [`scripts/install.sh`](scripts/install.sh) ile aynı kurulum adımlarını uygular):
+
+```bash
+curl -fsSL https://enesehs.dev/konvert/install.sh -o /tmp/install.sh
+curl -fsSL https://enesehs.dev/konvert/install.sh.sha256 -o /tmp/install.sh.sha256
+(cd /tmp && sha256sum -c install.sh.sha256)
+less /tmp/install.sh
+bash /tmp/install.sh
+```
+
 ---
 
 ## CLI Kullanımı
@@ -278,13 +285,14 @@ konvert --list-profiles                        # Kullanılabilir hazır ve kulla
 cat foto.png | konvert -t webp - > cikti.webp # Stdin/stdout boru hattı üzerinden dönüştür
 
 # ── Akıllı Hedef Boyut Sıkıştırma ──────────────────────────────────────
-konvert -t discord_8mb video.mp4               # Videoyu matematiksel olarak 8 MB altına sıkıştır
+konvert -t discord_20mb video.mp4              # Videoyu matematiksel olarak 20 MB altına sıkıştır
 konvert -t email_25mb video.mp4                # Videoyu 25 MB e-posta sınırına sıkıştır
 konvert --target-size 15MB video.mp4           # Özel hedef boyut sınırı belirle
 
 # ── Görsel Dönüştürme ve Optimizasyon ──────────────────────────────────
 konvert -t webp -q 90 foto.png                 # Belirli kalite ayarı ile WebP dönüşümü
 konvert -t jxl --lossless foto.png             # Kayıpsız JPEG XL dönüşümü
+konvert -t jxl --naming append foto.png        # Orijinal uzantıyı koru (foto.png.jxl)
 konvert -t avif foto.png                       # AVIF yeni nesil dönüşüm
 konvert -t svg foto.png                        # Raster görseli SVG vektör konturlarına dönüştür
 konvert -t resize_50 foto.png                  # Çözünürlüğü %50 küçült
@@ -308,6 +316,7 @@ konvert -t mp4 --hwaccel auto video.mkv        # GPU donanım hızlandırma (VA-
 konvert -r -t webp ./fotograflar               # Klasörleri özyinelemeli tara ve dönüştür
 konvert --dry-run -t webp *.jpg                 # Çıktı yollarını ve çakışma planını önizle
 konvert --backup -f -t png foto.jpg            # Otomatik .bak yedeği ile güvenli üzerine yazma
+konvert -t webp --skip-same-ext --delete-original *  # Aynı uzantılıları atla, dönüştürülen orijinalleri Çöp Kutusu'na taşı
 konvert --doctor                               # Araç zincirini, GPU kodlayıcılarını ve ortamı doğrula
 konvert --check-update                          # GitHub güncellemelerini denetle
 konvert --pause                                # Arka planda süren işlemi duraklat
@@ -323,7 +332,7 @@ konvert                                        # Qt6 Ayarlar Arayüzünü Aç
 | Kategori | Girdi Formatları | Hedef Formatlar | Motor Yetenekleri |
 |---|---|---|---|
 | <img src="assets/icons/konvert-image.svg" width="16" height="16" align="absmiddle" /> **Fotoğraflar** | PNG, JPG, JPEG, WebP, AVIF, JXL, SVG, BMP, ICO, TIFF, QOI, HEIC, HEIF, GIF | WebP, PNG, JPG, SVG, ICO, HEIC, BMP, AVIF, JXL, TIFF, QOI | EXIF Otomatik Yönlendirme, EXIF Temizleme, %50 ve 1080p Yeniden Boyutlandırma, Çoklu Görselden PDF, Potrace SVG Vektörleme |
-| <img src="assets/icons/konvert-video.svg" width="16" height="16" align="absmiddle" /> **Videolar** | MP4, MKV, WebM, AVI, MOV, FLV, TS, WMV, M4V | MP4, MKV, WebM, AV1, GIF | Discord 8 MB, E-posta 25 MB, Özel Hedef Boyutlandırma, Kayıpsız Metadata Temizleme, Kare/Ses Ayıklama, İki Geçişli GIF |
+| <img src="assets/icons/konvert-video.svg" width="16" height="16" align="absmiddle" /> **Videolar** | MP4, MKV, WebM, AVI, MOV, FLV, TS, WMV, M4V | MP4, MKV, WebM, AV1, GIF | Discord 20 MB, E-posta 25 MB, Özel Hedef Boyutlandırma, Kayıpsız Metadata Temizleme, Kare/Ses Ayıklama, İki Geçişli GIF |
 | <img src="assets/icons/konvert-audio.svg" width="16" height="16" align="absmiddle" /> **Müzik / Ses** | MP3, WAV, FLAC, OGG, Opus, AAC, M4A, WMA, AIFF | MP3, WAV, FLAC, OGG, Opus, AAC, M4A | Yapılandırılabilir Bit Hızı (`128k` - `320k`), Kayıpsız Metadata Temizleme, Dalga Formu Videoları (MP4) Üretimi |
 | <img src="assets/icons/konvert-document.svg" width="16" height="16" align="absmiddle" /> **Belgeler** | UDF (UYAP), DOCX, PDF | PDF, PNG, JPG, TXT, HTML | Çoklu DPI Sayfa Çizimi (36-1200 DPI), Ghostscript Optimizasyonu, DOCX/UDF Tablo, Metin ve HTML Çıkarımı |
 
@@ -333,10 +342,15 @@ konvert                                        # Qt6 Ayarlar Arayüzünü Aç
 
 ```mermaid
 flowchart TD
-    FM["Masaüstü Dosya Yöneticileri ve Kabuk Boru Hatları<br><b>(KDE Dolphin • Cinnamon Nemo • XFCE Thunar • GNOME Nautilus)</b>"] --> CORE["<b>Rust 2024 Çekirdek Motoru (konvert)</b><br>• Rayon Paralel Toplu İş Parçacığı Havuzu (--jobs)<br>• FFmpeg, ImageMagick ve Ghostscript İşlem Boruları<br>• D-Bus Dinamik Bildirim ve İlerleme Entegrasyonu<br>• Atomik G/Ç ve Güvenli Yedekleme (.part / .bak)"]
-    FM -.->|"konvert"| GUI["<b>Qt6 & Breeze Ayarlar Arayüzü</b><br>• Kalite, Profil ve Format Yapılandırması<br>• Toplam Disk Tasarrufu ve Görsel Geçmiş<br>• Özel Profil Düzenleyici"]
+    FM["Masaüstü Dosya Yöneticileri ve Kabuk Boru Hatları<br><b>(KDE Dolphin • Cinnamon Nemo • XFCE Thunar • GNOME Nautilus)</b>"] --> CORE["<b>Rust 2024 Yerel Orkestratörü (konvert)</b><br>• Rayon Paralel Toplu İş Parçacığı Havuzu (--jobs)<br>• FFmpeg, ImageMagick, cjxl ve Ghostscript İşlem Hatları<br>• D-Bus Dinamik Bildirim ve İlerleme Entegrasyonu (JobViewV2)<br>• Atomik G/Ç ve Güvenli Yedekleme (.part / .bak)"]
+    FM -.->|"konvert"| GUI["<b>Qt6 & Breeze Ayarlar Arayüzü</b><br>• Kalite, Profil ve Format Yapılandırması<br>• Toplam Disk Tasarrufu ve Görsel Geçmiş<br>• Canlı Süreç İzleyici"]
     CORE <--> GUI
 ```
+
+**Neden Rust + Qt6/Breeze?** CLI ve dosya yöneticisi orkestratörü hızlı açılış, sıfır boşta bellek tüketimi, güvenli süreç/sinyal yönetimi ve atomik G/Ç için Rust ile yazılmıştır. İsteğe bağlı ayarlar/geçmiş arayüzü ise Electron veya tarayıcı motoru paketlemeden KDE Plasma'nın Breeze temasını, renk paletini ve HiDPI ölçeklemesini doğrudan devralmak için yerel Qt6 Widgets kullanır.
+
+> [!NOTE]
+> **Hedef Boyut Birimleri ve Kapsayıcı Davranışı:** Boyut bayrakları (`--target-size`, `discord_20mb`, `email_25mb`) platform yükleme sınırlarıyla uyumlu olacak şekilde ikili 1024 tabanlı birimleri (`KB/KiB = 1024`, `MB/MiB = 1024^2`, `GB/GiB = 1024^3`) kullanır. Hedef boyutlu video sıkıştırma, Discord, e-posta istemcileri ve tarayıcılarda evrensel oynatılabilirlik için H.264 + AAC kodlamalı `.mp4` (`+faststart`) çıktısı üretir.
 
 ---
 
@@ -353,7 +367,6 @@ Konvert, sıfır telemetri ve %100 çevrimdışı çalışma prensibiyle tasarla
 
 ## Bilinen Sorunlar
 
-- **Debian Qt6 Uyumsuzluğu (`Qt_6.10` ve `Qt 6.8`):** Debian depolarındaki en güncel Qt sürümü `6.8` olduğu için (Debian 13 Trixie dahil), `Qt 6.10` ile derlenmiş ikili dosyalar `konvert-settings` açılışında `Qt_6.10 not found` hatası verebilmektedir. *(Geçici çözüm: `./scripts/install.sh` ile yerelden derleyin veya Ubuntu 24.04 üzerinde derlenmiş paketi kullanın.)*
 - **GNOME Files (Nautilus) Sağ Tık Menü Hiyerarşisi:** GNOME Files üzerinde sağ tık betiklerinin alt menü hiyerarşisi ve gruplaması henüz istenilen yapıda değildir; yeniden düzenlenecektir.
 
 ---
@@ -361,15 +374,17 @@ Konvert, sıfır telemetri ve %100 çevrimdışı çalışma prensibiyle tasarla
 ## Yol Haritası
 
 ### v0.5.2 (Sertleştirme ve Hata Düzeltmeleri)
-- [ ] `src/dispatcher.rs` içindeki tahmini/sahte ilerleme eğrisini (`15 + 6t`) belirsiz/tahmini gösterime çekmek ve tekli/birleştirme `recv_timeout` döngüsünü tek yardımcıya indirmek.
-- [ ] Kalan sabit metinleri (`dispatcher.rs`, `doctor.rs`, `main.rs`, `converter/mod.rs`) `i18n` kapsamına almak ve Rust (`src/i18n.rs`) + Qt6 (`gui/src/translator.h`) çeviri tablolarını tek kaynakta birleştirmek.
-- [ ] `FORCE_OVERWRITE` ve `CREATE_BACKUP` global static'lerini `ConvertOptions` yapısına taşıyarak `GLOBAL_FLAG_TEST_LOCK` bağımlılığını kaldırmak.
-- [ ] GNOME Files (Nautilus) sağ tık menü hiyerarşisini ve betik gruplamasını düzeltmek.
-- [ ] `scripts/` (`install.sh`, `uninstall.sh`) ve `docs/public/` kopyalarını tek kaynakta birleştirip CI senkronizasyon kontrolü eklemek.
-- [ ] Video ve ses için gerçek E2E dönüştürme testleri ile `magic-byte` ve XML ayrıştırıcıları için edge-case/fuzz testleri eklemek.
-- [ ] Büyüyen dosyaları (`gui/src/mainwindow.cpp`, `converter/mod.rs`, `video.rs`, `dispatcher.rs`) modülerleştirip kod yorumlarını İngilizce standardında toplanacak.
+- [x] `src/dispatcher/` içindeki sahte ilerleme eğrisini (`15 + 6t`) belirsiz/geçen süre gösterimine çekmek ve tekli/birleştirme `recv_timeout` döngüsünü tek yardımcıya indirmek.
+- [x] Kalan sabit metinleri (`dispatcher`, `doctor`, `update`, `main`, `converter`) `i18n` kapsamına almak ve Rust (`src/i18n_generated.rs`) + Qt6 (`gui/src/translator.h`) çevirilerini `i18n/translations.json` tek kaynağında birleştirmek (`scripts/gen-i18n.py --check`).
+- [x] `FORCE_OVERWRITE` ve `CREATE_BACKUP` global static'lerini `ConvertOptions` / `OutputPolicy` yapısına taşıyarak `GLOBAL_FLAG_TEST_LOCK` bağımlılığını kaldırmak.
+- [x] Kayıplı JXL için `cjxl -q` yerine `-d` (distance) ve stderr aktarımı, kayıpsız JXL için `dosya.jxl` varsayılan adı, `--naming replace|append` seçeneği ve dosya yöneticilerine Opus/FLAC/OGG/AAC/M4A ses hedeflerini eklemek (Issue #1).
+- [x] Doğrulanan dönüşüm sonrası orijinal dosyaları kalıcı silmeden Çöp Kutusu'na taşıyan `--delete-original` ve hedef uzantıyla eşleşenleri atlayan `--skip-same-ext` seçeneklerini CLI, `config.toml` ve Qt6 Ayarlar'a eklemek (Issue #2).
+- [x] `scripts/uninstall.sh` ve `docs/public/uninstall.sh` kopyalarını tek kaynakta birleştirip CI senkronizasyon kontrolü eklemek (`scripts/sync-public-scripts.sh --check`).
+- [x] Video ve ses için gerçek E2E dönüştürme testleri ile `magic-byte`, XML, DOCX ve UDF ayrıştırıcıları için edge-case/bozuk girdi testleri eklemek.
+- [x] Büyüyen dosyaları (`gui/src/mainwindow*.cpp`, `src/converter/{paths,detect,video/}`, `src/dispatcher/`) modülerleştirip kod yorumlarını İngilizce standardında toplamak.
 
 ### v0.6.0 (Özellikler)
+- [ ] GNOME Files (Nautilus) sağ tık menü hiyerarşisini ve betik gruplamasını düzeltmek.
 - [ ] CLI ve sağ tık menülerinde görsel döndürme ve çevirme eylemleri (`rotate` 90°/180°/270°, `flip`).
 - [ ] Dolphin, Nemo, Thunar ve Nautilus için hiyerarşik sağ tık alt menüleri (`Dönüştür`, `Sıkıştır`, `Döndür / Düzenle`, `Ayıkla`).
 - [ ] İlk GUI açılışında eksik masaüstü entegrasyonlarını algılayıp tek tıkla `--install-all` kurulumu sunmak.

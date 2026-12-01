@@ -66,8 +66,14 @@ pub struct Config {
 pub struct GeneralConfig {
     pub notification_enabled: bool,
     pub output_directory: Option<String>,
-    /// GUI'de seçilen arayüz dili (ör. "tr", "en"). Boşsa sistem yereli kullanılır.
+    /// Selected interface language (e.g. "tr", "en"). Empty means system locale.
     pub language: Option<String>,
+    /// Output filename naming mode ("replace" or "append").
+    pub naming_mode: String,
+    /// Move original input files to desktop Trash after successful conversion.
+    pub delete_original: bool,
+    /// Skip input files whose extension already matches the target format.
+    pub skip_same_ext: bool,
 }
 
 impl Default for GeneralConfig {
@@ -76,6 +82,9 @@ impl Default for GeneralConfig {
             notification_enabled: true,
             output_directory: None,
             language: None,
+            naming_mode: "replace".to_string(),
+            delete_original: false,
+            skip_same_ext: false,
         }
     }
 }
@@ -256,6 +265,11 @@ fn validate_language(lang: Option<String>) -> Result<Option<String>> {
     }
 }
 
+fn validate_naming_mode(raw: &str) -> Result<String> {
+    let parsed = crate::converter::NamingMode::parse(raw)?;
+    Ok(parsed.as_str().to_string())
+}
+
 fn deserialize_double_option<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -355,7 +369,16 @@ impl Config {
         {
             match fs::read_to_string(&path) {
                 Ok(content) => match toml::from_str::<Config>(&content) {
-                    Ok(cfg) => return cfg,
+                    Ok(mut cfg) => {
+                        for action in &mut cfg.context_menu.enabled_actions {
+                            if action == "discord_8mb_video" {
+                                *action = "discord_20mb_video".to_string();
+                            } else if action == "discord_8mb_photo" {
+                                *action = "discord_20mb_photo".to_string();
+                            }
+                        }
+                        return cfg;
+                    }
                     Err(err) => {
                         if !allow_writes {
                             eprintln!(
@@ -453,6 +476,15 @@ impl Config {
             if let Some(lang) = general_cfg.language {
                 next.general.language = validate_language(lang)?;
             }
+            if let Some(naming) = general_cfg.naming_mode {
+                next.general.naming_mode = validate_naming_mode(&naming)?;
+            }
+            if let Some(del) = general_cfg.delete_original {
+                next.general.delete_original = del;
+            }
+            if let Some(skip) = general_cfg.skip_same_ext {
+                next.general.skip_same_ext = skip;
+            }
         }
         if let Some(ctx) = update.context_menu
             && let Some(actions) = ctx.enabled_actions
@@ -513,6 +545,19 @@ impl Config {
             }
             "general.language" => {
                 self.general.language = validate_language(Some(trimmed_val.to_string()))?;
+            }
+            "general.naming_mode" => {
+                self.general.naming_mode = validate_naming_mode(trimmed_val)?;
+            }
+            "general.delete_original" => {
+                self.general.delete_original = trimmed_val
+                    .parse::<bool>()
+                    .map_err(|_| anyhow::anyhow!("Geçersiz boolean değer: '{}'", value))?;
+            }
+            "general.skip_same_ext" => {
+                self.general.skip_same_ext = trimmed_val
+                    .parse::<bool>()
+                    .map_err(|_| anyhow::anyhow!("Geçersiz boolean değer: '{}'", value))?;
             }
             "image.quality" => {
                 let q = trimmed_val
@@ -577,6 +622,9 @@ impl Config {
                     .clone()
                     .unwrap_or_else(|| "auto".to_string()),
             ),
+            "general.naming_mode" => Some(self.general.naming_mode.clone()),
+            "general.delete_original" => Some(self.general.delete_original.to_string()),
+            "general.skip_same_ext" => Some(self.general.skip_same_ext.to_string()),
             "image.quality" => Some(self.image.quality.to_string()),
             "image.lossless" => Some(self.image.lossless.to_string()),
             "video.crf" => Some(self.video.crf.to_string()),
@@ -608,6 +656,9 @@ pub struct GeneralConfigUpdate {
     pub output_directory: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
     pub language: Option<Option<String>>,
+    pub naming_mode: Option<String>,
+    pub delete_original: Option<bool>,
+    pub skip_same_ext: Option<bool>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Default, Clone)]

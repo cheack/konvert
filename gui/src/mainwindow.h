@@ -95,6 +95,9 @@ private:
     // General & Settings
     QCheckBox *m_notifyCheck = nullptr;
     QComboBox *m_langCombo = nullptr;
+    QComboBox *m_namingModeCombo = nullptr;
+    QCheckBox *m_deleteOriginalCheck = nullptr;
+    QCheckBox *m_skipSameExtCheck = nullptr;
     QLineEdit *m_outputDirEdit = nullptr;
     QLabel *m_processStatusLabel = nullptr;
     QPushButton *m_pauseResumeProcessBtn = nullptr;

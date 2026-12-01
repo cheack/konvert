@@ -1,307 +1,18 @@
 pub mod audio;
+pub mod detect;
 pub mod document;
 pub mod image;
+pub mod paths;
 pub mod video;
+
+pub use detect::*;
+pub use paths::*;
 
 use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
-use std::collections::HashSet;
-use std::ffi::OsString;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ResizeSpec {
-    Percent(u32),
-    Fit1080p,
-    Fit720p,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TargetAction {
-    Convert(String),
-    Compress,
-    TargetSize(u64),
-    WebOpt,
-    StripMetadata,
-    Resize(ResizeSpec),
-    ExtractAudio,
-    Frames,
-    Gif,
-    AudioToVideo,
-}
-
-/// "18mb", "1.5gb", "800kb", "500" (MB) gibi insan-okur boyutları bayta çevirir.
-/// Ondalık değerler ve büyük/küçük harf kabul edilir. Geçersiz veya sıfır değerde `None`.
-pub fn parse_size_bytes(raw: &str) -> Option<u64> {
-    let s = raw.trim().to_lowercase();
-    if s.is_empty() {
-        return None;
-    }
-
-    let (num_part, multiplier) = if let Some(v) = s.strip_suffix("gib") {
-        (v, 1024u64.pow(3))
-    } else if let Some(v) = s.strip_suffix("gb") {
-        (v, 1024u64.pow(3))
-    } else if let Some(v) = s.strip_suffix('g') {
-        (v, 1024u64.pow(3))
-    } else if let Some(v) = s.strip_suffix("mib") {
-        (v, 1024u64.pow(2))
-    } else if let Some(v) = s.strip_suffix("mb") {
-        (v, 1024u64.pow(2))
-    } else if let Some(v) = s.strip_suffix('m') {
-        (v, 1024u64.pow(2))
-    } else if let Some(v) = s.strip_suffix("kib") {
-        (v, 1024u64)
-    } else if let Some(v) = s.strip_suffix("kb") {
-        (v, 1024u64)
-    } else if let Some(v) = s.strip_suffix('k') {
-        (v, 1024u64)
-    } else if let Some(v) = s.strip_suffix('b') {
-        (v, 1u64)
-    } else {
-        // Birim yoksa MB kabul et (geriye dönük uyumluluk: "8" => 8 MB).
-        (s.as_str(), 1024u64.pow(2))
-    };
-
-    let value: f64 = num_part.trim().parse().ok()?;
-    if !value.is_finite() || value <= 0.0 {
-        return None;
-    }
-    let bytes = (value * multiplier as f64).round();
-    if bytes < 1.0 || bytes > u64::MAX as f64 {
-        return None;
-    }
-    Some(bytes as u64)
-}
-
-impl TargetAction {
-    pub fn parse(target: &str) -> Result<Self> {
-        let t = target.trim().to_lowercase();
-        match t.as_str() {
-            "compress" => Ok(TargetAction::Compress),
-            "web_opt" | "web-opt" => Ok(TargetAction::WebOpt),
-            "strip-metadata" | "strip_metadata" => Ok(TargetAction::StripMetadata),
-            "discord_8mb" | "target_8mb" => Ok(TargetAction::TargetSize(8 * 1024 * 1024)),
-            "email_25mb" | "target_25mb" => Ok(TargetAction::TargetSize(25 * 1024 * 1024)),
-            "audio-to-video" | "audio_to_video" => Ok(TargetAction::AudioToVideo),
-            "extract-audio" | "extract_audio" => Ok(TargetAction::ExtractAudio),
-            "frames" | "png-frames" => Ok(TargetAction::Frames),
-            "gif" => Ok(TargetAction::Gif),
-            _ if t.starts_with("resize_") => {
-                let spec = t.trim_start_matches("resize_");
-                match spec {
-                    "1080p" | "1080" => Ok(TargetAction::Resize(ResizeSpec::Fit1080p)),
-                    "720p" | "720" => Ok(TargetAction::Resize(ResizeSpec::Fit720p)),
-                    _ => {
-                        // Herhangi bir yüzde: 30, 30%, 150 ...
-                        let percent = spec.trim_end_matches('%');
-                        match percent.parse::<u32>() {
-                            Ok(pct) if (1..=400).contains(&pct) => {
-                                Ok(TargetAction::Resize(ResizeSpec::Percent(pct)))
-                            }
-                            _ => bail!(
-                                "{}: {} (e.g. 50%, 1080p, 720p)",
-                                crate::i18n::t("err_invalid_resize_spec"),
-                                spec
-                            ),
-                        }
-                    }
-                }
-            }
-            _ if t.starts_with("target_")
-                || (t.as_bytes().first().is_some_and(u8::is_ascii_digit)
-                    && parse_size_bytes(&t).is_some()) =>
-            {
-                let raw = t.strip_prefix("target_").unwrap_or(&t);
-                match parse_size_bytes(raw) {
-                    Some(bytes) => Ok(TargetAction::TargetSize(bytes)),
-                    None => Ok(TargetAction::Convert(t)),
-                }
-            }
-            _ => Ok(TargetAction::Convert(t)),
-        }
-    }
-}
-
-pub fn sanitize_cli_path(path: &Path) -> PathBuf {
-    if path.as_os_str() == "-" {
-        return PathBuf::from("-");
-    }
-    if path.is_absolute()
-        || matches!(
-            path.components().next(),
-            Some(std::path::Component::CurDir | std::path::Component::ParentDir)
-        )
-    {
-        return path.to_path_buf();
-    }
-    Path::new(".").join(path)
-}
-
-/// Girdi baytlarından (magic bytes) dosya uzantısını tahmin eder.
-/// stdin (`-`) üzerinden gelen verinin geçici dosyaya kaydedilmesinde kullanılır.
-pub fn detect_extension_from_bytes(bytes: &[u8]) -> &'static str {
-    if bytes.starts_with(b"%PDF-") {
-        "pdf"
-    } else if bytes.starts_with(b"<!DOCTYPE svg")
-        || bytes.starts_with(b"<svg")
-        || (bytes.starts_with(b"<?xml") && bytes.windows(4).any(|w| w == b"<svg"))
-    {
-        "svg"
-    } else if bytes.starts_with(b"ID3")
-        || bytes.starts_with(b"\xFF\xFB")
-        || bytes.starts_with(b"\xFF\xF3")
-    {
-        "mp3"
-    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WAVE" {
-        "wav"
-    } else if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
-        match &bytes[8..12] {
-            b"avif" | b"avis" => "avif",
-            b"heic" | b"heix" | b"hevc" | b"hevx" | b"mif1" | b"msf1" => "heic",
-            b"M4A " | b"M4B " => "m4a",
-            b"qt  " => "mov",
-            _ => "mp4",
-        }
-    } else if bytes.len() >= 8 && (&bytes[4..8] == b"ftyp" || &bytes[4..8] == b"moov") {
-        "mp4"
-    } else if bytes.starts_with(b"\x1A\x45\xDF\xA3") {
-        if bytes.windows(4).any(|w| w == b"webm") {
-            "webm"
-        } else {
-            "mkv"
-        }
-    } else if bytes.starts_with(b"\xFF\x0A")
-        || bytes.starts_with(b"\x00\x00\x00\x0C\x4A\x58\x4C\x20\x0D\x0A\x87\x0A")
-    {
-        "jxl"
-    } else if bytes.starts_with(b"OggS") {
-        "ogg"
-    } else if bytes.starts_with(b"fLaC") {
-        "flac"
-    } else if let Ok(fmt) = ::image::guess_format(bytes) {
-        match fmt {
-            ::image::ImageFormat::Png => "png",
-            ::image::ImageFormat::Jpeg => "jpg",
-            ::image::ImageFormat::Gif => "gif",
-            ::image::ImageFormat::WebP => "webp",
-            ::image::ImageFormat::Bmp => "bmp",
-            ::image::ImageFormat::Ico => "ico",
-            ::image::ImageFormat::Tiff => "tiff",
-            ::image::ImageFormat::Qoi => "qoi",
-            _ => "tmp",
-        }
-    } else {
-        "tmp"
-    }
-}
-
-pub fn get_output_dir(input_path: &Path, custom_output_dir: Option<&Path>) -> PathBuf {
-    if let Some(dir) = custom_output_dir {
-        return dir.to_path_buf();
-    }
-    match input_path.parent() {
-        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
-        _ => PathBuf::from("."),
-    }
-}
-
-pub fn ensure_parent_dir(path: &Path) -> Result<()> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("Çıktı klasörü oluşturulamadı: {}", parent.display()))?;
-    }
-    Ok(())
-}
-
-fn normalize_logical_path(path: &Path) -> PathBuf {
-    let mut normalized = PathBuf::new();
-    for comp in path.components() {
-        match comp {
-            std::path::Component::CurDir => {}
-            other => normalized.push(other.as_os_str()),
-        }
-    }
-    if normalized.as_os_str().is_empty() {
-        PathBuf::from(".")
-    } else {
-        normalized
-    }
-}
-
-fn paths_refer_to_same_target(a: &Path, b: &Path) -> bool {
-    let na = normalize_logical_path(a);
-    let nb = normalize_logical_path(b);
-    if na == nb {
-        return true;
-    }
-    if na.is_absolute() != nb.is_absolute()
-        && let Ok(cwd) = std::env::current_dir()
-    {
-        let abs_a = if na.is_absolute() {
-            na
-        } else {
-            normalize_logical_path(&cwd.join(&na))
-        };
-        let abs_b = if nb.is_absolute() {
-            nb
-        } else {
-            normalize_logical_path(&cwd.join(&nb))
-        };
-        return abs_a == abs_b;
-    }
-    false
-}
-
-pub fn determine_output_path(
-    input_path: &Path,
-    target_ext: &str,
-    custom_output_dir: Option<&Path>,
-) -> PathBuf {
-    let file_stem = input_path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("converted");
-
-    let target_dir = get_output_dir(input_path, custom_output_dir);
-    let candidate = target_dir.join(format!("{}.{}", file_stem, target_ext));
-    if paths_refer_to_same_target(&candidate, input_path) {
-        target_dir.join(format!("{}_konvert.{}", file_stem, target_ext))
-    } else {
-        candidate
-    }
-}
-
-pub fn determine_suffixed_output_path(
-    input_path: &Path,
-    suffix: &str,
-    target_ext: &str,
-    custom_output_dir: Option<&Path>,
-) -> PathBuf {
-    let file_stem = input_path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("file");
-
-    let target_dir = get_output_dir(input_path, custom_output_dir);
-    let candidate_name = if file_stem.ends_with(&format!("_{}", suffix)) {
-        format!("{}_new.{}", file_stem, target_ext)
-    } else {
-        format!("{}_{}.{}", file_stem, suffix, target_ext)
-    };
-    let candidate = target_dir.join(candidate_name);
-    if paths_refer_to_same_target(&candidate, input_path) {
-        target_dir.join(format!("{}_{}_konvert.{}", file_stem, suffix, target_ext))
-    } else {
-        candidate
-    }
-}
+use std::sync::Mutex;
 
 /// Dönüşüm öncesinde bir girdi dosyasının hedef yolunu ve çakışma durumunu hesaplar.
 /// `(tahmini_yol, cakisma_var_mi)` ikilisi döndürür.
@@ -339,7 +50,9 @@ pub fn plan_output_path(
         }
         TargetAction::TargetSize(bytes) => {
             if is_video_ext(&ext) {
-                let suffix = if bytes == 8 * 1024 * 1024 {
+                let suffix = if bytes == 20 * 1024 * 1024 {
+                    "discord_20mb"
+                } else if bytes == 8 * 1024 * 1024 {
                     "discord_8mb"
                 } else if bytes == 25 * 1024 * 1024 {
                     "email_25mb"
@@ -350,7 +63,9 @@ pub fn plan_output_path(
             } else if ext == "pdf" {
                 determine_suffixed_output_path(input_path, "compressed", "pdf", out_dir)
             } else {
-                let suffix = if bytes == 8 * 1024 * 1024 {
+                let suffix = if bytes == 20 * 1024 * 1024 {
+                    "20mb"
+                } else if bytes == 8 * 1024 * 1024 {
                     "8mb"
                 } else if bytes == 25 * 1024 * 1024 {
                     "25mb"
@@ -376,7 +91,9 @@ pub fn plan_output_path(
                 determine_suffixed_output_path(input_path, "web", &ext, out_dir)
             }
         }
-        TargetAction::ExtractAudio => determine_output_path(input_path, "mp3", out_dir),
+        TargetAction::ExtractAudio => {
+            determine_output_path_with_naming(input_path, "mp3", out_dir, opts.naming)
+        }
         TargetAction::Frames => {
             let stem = input_path
                 .file_stem()
@@ -384,8 +101,12 @@ pub fn plan_output_path(
                 .unwrap_or("video");
             get_output_dir(input_path, out_dir).join(format!("{}_frames", stem))
         }
-        TargetAction::Gif => determine_output_path(input_path, "gif", out_dir),
-        TargetAction::AudioToVideo => determine_output_path(input_path, "mp4", out_dir),
+        TargetAction::Gif => {
+            determine_output_path_with_naming(input_path, "gif", out_dir, opts.naming)
+        }
+        TargetAction::AudioToVideo => {
+            determine_output_path_with_naming(input_path, "mp4", out_dir, opts.naming)
+        }
         TargetAction::Convert(target_fmt) => {
             if ext == "pdf" && (target_fmt == "png" || target_fmt == "jpg" || target_fmt == "jpeg")
             {
@@ -396,13 +117,8 @@ pub fn plan_output_path(
                 get_output_dir(input_path, out_dir).join(format!("{}_pages", stem))
             } else if target_fmt == "av1" {
                 determine_suffixed_output_path(input_path, "av1", "mp4", out_dir)
-            } else if is_image_ext(&ext)
-                && target_fmt.eq_ignore_ascii_case("jxl")
-                && opts.image_lossless
-            {
-                determine_suffixed_output_path(input_path, "jxl_lossless", "jxl", out_dir)
             } else {
-                determine_output_path(input_path, &target_fmt, out_dir)
+                determine_output_path_with_naming(input_path, &target_fmt, out_dir, opts.naming)
             }
         }
     };
@@ -520,303 +236,6 @@ fn collect_dir_recursive(
     }
 }
 
-static FORCE_OVERWRITE: AtomicBool = AtomicBool::new(false);
-static CREATE_BACKUP: AtomicBool = AtomicBool::new(false);
-static JOB_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
-
-/// `--force` verildiğinde mevcut çıktıların üzerine yazılır; aksi halde
-/// `name_2`, `name_3` … gibi benzersiz adlar üretilir.
-pub fn set_force_overwrite(enabled: bool) {
-    FORCE_OVERWRITE.store(enabled, Ordering::Relaxed);
-}
-
-pub fn force_overwrite() -> bool {
-    FORCE_OVERWRITE.load(Ordering::Relaxed)
-}
-
-/// `--backup` verildiğinde üzerine yazılacak mevcut dosyanın `.bak` kopyası oluşturulur.
-pub fn set_create_backup(enabled: bool) {
-    CREATE_BACKUP.store(enabled, Ordering::Relaxed);
-}
-
-pub fn create_backup_enabled() -> bool {
-    CREATE_BACKUP.load(Ordering::Relaxed)
-}
-
-/// Aynı anda çalışacak dönüşüm sayısını ayarlar (ffmpeg iş parçacığı bütçesi için).
-pub fn set_job_count(jobs: usize) {
-    JOB_COUNT.store(jobs.max(1), Ordering::Relaxed);
-}
-
-/// Tek bir ffmpeg sürecine ayrılacak iş parçacığı sayısı.
-/// Paralel iş sayısı arttıkça her süreç daha az çekirdek kullanır; böylece
-/// N paralel video kodlaması CPU'yu aşırı abone etmez.
-pub fn ffmpeg_threads() -> usize {
-    let jobs = JOB_COUNT.load(Ordering::Relaxed).max(1);
-    let cores = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(4);
-    ffmpeg_threads_for(cores, jobs)
-}
-
-/// İş parçacığı bütçesi hesabı (test edilebilir saf fonksiyon).
-pub fn ffmpeg_threads_for(cores: usize, jobs: usize) -> usize {
-    (cores / jobs.max(1)).max(1)
-}
-
-fn claimed_outputs() -> &'static Mutex<HashSet<PathBuf>> {
-    static CLAIMED: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
-    CLAIMED.get_or_init(|| Mutex::new(HashSet::new()))
-}
-
-pub fn reset_claimed_outputs() {
-    let mut claimed = match claimed_outputs().lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    claimed.clear();
-}
-
-/// Aynı süreç içinde iki işin aynı çıktı yoluna yazmasını engeller.
-///
-/// Toplu dönüşümde aynı gövdeye sahip dosyalar (örn. `a/photo.png` ve
-/// `b/photo.jpg`) aynı hedefi hesaplar; bu fonksiyon ikincisi için `_2`, `_3`
-/// … eklenmiş benzersiz bir yol döndürür. Böylece paralel çalışan kodlayıcılar
-/// birbirinin çıktısını ezmez.
-pub fn claim_output_path(candidate: PathBuf) -> PathBuf {
-    let mut claimed = match claimed_outputs().lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    let force = force_overwrite();
-    let path = next_free_path(&candidate, |p| {
-        claimed.contains(p) || (!force && p.exists())
-    });
-    claimed.insert(path.clone());
-    path
-}
-
-/// `candidate` "alınmış" ise sonuna `_2`, `_3` … ekleyerek ilk boş yolu döndürür.
-pub fn next_free_path(candidate: &Path, taken: impl Fn(&Path) -> bool) -> PathBuf {
-    if !taken(candidate) {
-        return candidate.to_path_buf();
-    }
-
-    let stem = candidate
-        .file_stem()
-        .map(|s| s.to_os_string())
-        .unwrap_or_else(|| OsString::from("output"));
-    let ext = candidate.extension().map(|e| e.to_os_string());
-    let parent = candidate.parent().unwrap_or_else(|| Path::new(""));
-
-    for i in 2..=9999u32 {
-        let mut name = stem.clone();
-        name.push(format!("_{}", i));
-        if let Some(ext) = &ext {
-            name.push(".");
-            name.push(ext);
-        }
-        let path = parent.join(name);
-        if !taken(&path) {
-            return path;
-        }
-    }
-
-    // Pratikte ulaşılmaz: 9998 çakışma varsa son adayı döndür.
-    candidate.to_path_buf()
-}
-
-fn pending_temps_file() -> Option<PathBuf> {
-    directories::ProjectDirs::from("", "", "konvert")
-        .map(|dirs| dirs.cache_dir().join("pending-temps"))
-}
-
-fn pending_temps_lock_file() -> Option<PathBuf> {
-    directories::ProjectDirs::from("", "", "konvert")
-        .map(|dirs| dirs.cache_dir().join("pending-temps.lock"))
-}
-
-fn with_pending_temps_lock<F, R>(f: F) -> R
-where
-    F: FnOnce() -> R,
-{
-    #[cfg(unix)]
-    let _lock_file = pending_temps_lock_file().and_then(|lock_path| {
-        if let Some(parent) = lock_path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let file = fs::OpenOptions::new()
-            .create(true)
-            .read(true)
-            .write(true)
-            .truncate(false)
-            .open(&lock_path)
-            .ok()?;
-        use std::os::unix::io::AsRawFd;
-        // SAFETY: Calling POSIX flock with valid file descriptor and LOCK_EX; unlocked on close.
-        unsafe {
-            libc::flock(file.as_raw_fd(), libc::LOCK_EX);
-        }
-        Some(file)
-    });
-    f()
-}
-
-fn temp_owner_pid(path: &Path) -> Option<u32> {
-    let name = path.file_name()?.to_str()?;
-    let rest = name.strip_prefix(".konvert-tmp-")?;
-    rest.split('-').next()?.parse().ok()
-}
-
-fn process_alive(pid: u32) -> bool {
-    crate::process::process_alive(pid as i32)
-}
-
-fn record_temp_file(temp: &Path) {
-    let Some(file_path) = pending_temps_file() else {
-        return;
-    };
-    if let Some(parent) = file_path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    with_pending_temps_lock(|| {
-        if let Ok(mut file) = fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&file_path)
-        {
-            use std::io::Write;
-            let _ = writeln!(file, "{}", temp.display());
-        }
-    });
-}
-
-/// Önceki çalışmalardan (çökme/iptal) kalan geçici çıktıları temizler.
-///
-/// Kayıt dosyasındaki her satır `.konvert-tmp-<pid>-...` biçimindedir; yalnızca
-/// sahibi artık yaşamayan süreçlerin dosyaları silinir. Çalışan başka bir
-/// Konvert sürecinin geçici dosyalarına dokunulmaz.
-pub fn cleanup_recorded_temps() {
-    let Some(file_path) = pending_temps_file() else {
-        return;
-    };
-    with_pending_temps_lock(|| {
-        let Ok(content) = fs::read_to_string(&file_path) else {
-            return;
-        };
-
-        let mut keep = String::new();
-        for line in content.lines() {
-            let path = Path::new(line);
-            let is_temp = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.starts_with(".konvert-tmp-"));
-            if !is_temp {
-                continue;
-            }
-
-            match temp_owner_pid(path) {
-                Some(pid) if process_alive(pid) => {
-                    keep.push_str(line);
-                    keep.push('\n');
-                }
-                Some(_) => {
-                    let _ = fs::remove_file(path);
-                }
-                None => {}
-            }
-        }
-
-        let _ = fs::write(&file_path, keep);
-    });
-}
-
-/// Yazma sırasında hedef dosyayı doğrudan açmak yerine geçici bir dosyaya
-/// yazan ve başarıda `rename` ile hedefe taşıyan yardımcı.
-///
-/// Geçici ad, uzantıyı korur (`.konvert-tmp-<pid>-<sayaç>-<ad>.<ext>`), böylece
-/// ffmpeg/ImageMagick gibi araçlar çıktı biçimini uzantıdan çıkarabilir.
-/// Hata veya `drop` durumunda geçici dosya silinir; mevcut hedef dosya bozulmaz.
-pub struct PendingOutput {
-    temp: PathBuf,
-    final_path: PathBuf,
-    committed: bool,
-}
-
-impl PendingOutput {
-    pub fn new(final_path: &Path) -> Self {
-        static TEMP_COUNTER: std::sync::atomic::AtomicUsize =
-            std::sync::atomic::AtomicUsize::new(0);
-        let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let parent = match final_path.parent() {
-            Some(p) if !p.as_os_str().is_empty() => p,
-            _ => Path::new("."),
-        };
-        let file_name = final_path
-            .file_name()
-            .map(|name| name.to_string_lossy().replace(['%', ':'], "_"))
-            .unwrap_or_else(|| "output".to_string());
-        let temp = parent.join(format!(
-            ".konvert-tmp-{}-{}-{}",
-            std::process::id(),
-            counter,
-            file_name
-        ));
-        record_temp_file(&temp);
-        Self {
-            temp,
-            final_path: final_path.to_path_buf(),
-            committed: false,
-        }
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.temp
-    }
-
-    pub fn commit(mut self) -> Result<PathBuf> {
-        if self.final_path.exists() && create_backup_enabled() {
-            let backup_path = PathBuf::from(format!("{}.bak", self.final_path.to_string_lossy()));
-            fs::copy(&self.final_path, &backup_path)
-                .with_context(|| format!("Yedek oluşturulamadı: {}", backup_path.display()))?;
-        }
-        fs::rename(&self.temp, &self.final_path).with_context(|| {
-            format!(
-                "Geçici çıktı hedefe taşınamadı: {} -> {}",
-                self.temp.display(),
-                self.final_path.display()
-            )
-        })?;
-        self.committed = true;
-        Ok(self.final_path.clone())
-    }
-}
-
-impl Drop for PendingOutput {
-    fn drop(&mut self) {
-        if !self.committed {
-            let _ = fs::remove_file(&self.temp);
-        }
-    }
-}
-
-/// `PendingOutput` kullanarak yazma yapar; closure tamponlu yazıcıyı alır.
-pub fn write_file_atomic<F>(output_path: &Path, write: F) -> Result<PathBuf>
-where
-    F: FnOnce(&mut std::io::BufWriter<std::fs::File>) -> Result<()>,
-{
-    use std::io::Write;
-
-    let pending = PendingOutput::new(output_path);
-    let file = std::fs::File::create(pending.path())
-        .with_context(|| format!("Dosya oluşturulamadı: {}", pending.path().display()))?;
-    let mut writer = std::io::BufWriter::with_capacity(64 * 1024, file);
-    write(&mut writer)?;
-    writer.flush().context("Tampon diske yazılamadı")?;
-    pending.commit()
-}
-
 pub fn run_imagemagick<I, S>(args: I) -> Result<()>
 where
     I: IntoIterator<Item = S> + Clone,
@@ -866,6 +285,7 @@ where
 
 pub struct BatchResult {
     pub succeeded: Vec<PathBuf>,
+    pub skipped: Vec<PathBuf>,
     pub failed: Vec<(PathBuf, String)>,
     pub cancelled: bool,
 }
@@ -874,17 +294,17 @@ pub struct BatchResult {
 pub struct ConvertOptions {
     pub target: String,
     pub quality: Option<u8>,
-    /// Görsel/işleme yollarında lossless mod (config.image.lossless veya `-l`).
+    /// Lossless mode for image paths (`config.image.lossless` or `-l`).
     pub image_lossless: bool,
-    /// Video kodlamada lossless mod (config.video.lossless veya `-l`).
+    /// Lossless mode for video encoding (`config.video.lossless` or `-l`).
     pub video_lossless: bool,
-    /// Aynı anda işlenecek dosya sayısı (batch).
+    /// Maximum concurrent files in batch mode.
     pub jobs: usize,
-    /// GIF süresi (saniye). 0 = videonun tamamı.
+    /// GIF duration in seconds (0 = full video).
     pub gif_duration: f64,
-    /// GIF kare hızı.
+    /// GIF frame rate.
     pub gif_fps: u32,
-    /// PDF→görsel dönüşümünde en fazla sayfa (0 = sınırsız).
+    /// Max PDF pages to render to images (0 = unlimited).
     pub max_pages: u32,
     pub crf: Option<u8>,
     pub preset: Option<String>,
@@ -892,6 +312,23 @@ pub struct ConvertOptions {
     pub dpi: Option<u32>,
     pub custom_output_dir: Option<PathBuf>,
     pub hwaccel: Option<String>,
+    pub force: bool,
+    pub backup: bool,
+    pub naming: NamingMode,
+    /// Move original input file to Trash after a verified successful conversion.
+    pub delete_original: bool,
+    /// Skip input files whose extension already matches the target format.
+    pub skip_same_ext: bool,
+}
+
+impl ConvertOptions {
+    pub fn output_policy(&self) -> OutputPolicy {
+        OutputPolicy {
+            force: self.force,
+            backup: self.backup,
+            naming: self.naming,
+        }
+    }
 }
 
 pub fn convert_single(input_path: &Path, opts: &ConvertOptions) -> Result<PathBuf> {
@@ -906,6 +343,7 @@ pub fn convert_single_with_progress<F>(
 where
     F: FnMut(i32, &str),
 {
+    let _policy_guard = enter_output_policy(opts.output_policy());
     crate::process::wait_if_paused_or_cancelled()?;
 
     let sanitized_input = sanitize_cli_path(input_path);
@@ -927,7 +365,7 @@ where
         .to_lowercase();
     let out_dir = opts.custom_output_dir.as_deref();
 
-    match action {
+    let result = match action {
         TargetAction::StripMetadata => {
             if is_image_ext(&ext) {
                 image::strip_metadata(input_path, out_dir)
@@ -1097,13 +535,35 @@ where
                 )
             }
         }
+    };
+
+    if let Ok(ref output_path) = result
+        && opts.delete_original
+        && let Err(err) = trash_original_after_success(input_path, output_path)
+    {
+        crate::logger::warn(&format!(
+            "Could not move original '{}' to Trash (kept intact): {:#}",
+            input_path.display(),
+            err
+        ));
     }
+
+    result
 }
 
 pub fn merge_images_to_pdf(
     images: &[PathBuf],
     custom_output_dir: Option<&Path>,
 ) -> Result<PathBuf> {
+    merge_images_to_pdf_with_policy(images, custom_output_dir, OutputPolicy::default())
+}
+
+pub fn merge_images_to_pdf_with_policy(
+    images: &[PathBuf],
+    custom_output_dir: Option<&Path>,
+    policy: OutputPolicy,
+) -> Result<PathBuf> {
+    let _policy_guard = enter_output_policy(policy);
     image::merge_images_to_pdf(images, custom_output_dir)
 }
 
@@ -1119,6 +579,7 @@ where
     if total == 0 {
         return BatchResult {
             succeeded: Vec::new(),
+            skipped: Vec::new(),
             failed: Vec::new(),
             cancelled: false,
         };
@@ -1131,6 +592,7 @@ where
 
     enum BatchItem {
         Succeeded(PathBuf),
+        Skipped(PathBuf),
         Failed(PathBuf, String),
         Cancelled,
     }
@@ -1141,6 +603,16 @@ where
             .map(|file| {
                 if crate::process::wait_if_paused_or_cancelled().is_err() {
                     return BatchItem::Cancelled;
+                }
+
+                if opts.skip_same_ext && should_skip_same_ext(file, &opts.target) {
+                    if let Ok(mut lock) = progress_state.lock() {
+                        lock.0 += 1;
+                        let curr = lock.0;
+                        let percent = ((curr as f32 / total as f32) * 100.0) as i32;
+                        (lock.1)(curr, total, file, percent);
+                    }
+                    return BatchItem::Skipped(file.clone());
                 }
 
                 let res = convert_single(file, opts);
@@ -1176,12 +648,14 @@ where
     };
 
     let mut succeeded = Vec::with_capacity(total);
+    let mut skipped = Vec::new();
     let mut failed = Vec::new();
     let mut any_cancelled = crate::process::is_job_cancelled();
 
     for r in results {
         match r {
             BatchItem::Succeeded(p) => succeeded.push(p),
+            BatchItem::Skipped(f) => skipped.push(f),
             BatchItem::Failed(f, err) => failed.push((f, err)),
             BatchItem::Cancelled => any_cancelled = true,
         }
@@ -1189,49 +663,16 @@ where
 
     BatchResult {
         succeeded,
+        skipped,
         failed,
         cancelled: any_cancelled,
     }
 }
 
-pub fn is_image_ext(ext: &str) -> bool {
-    matches!(
-        ext.to_lowercase().as_str(),
-        "png"
-            | "jpg"
-            | "jpeg"
-            | "webp"
-            | "avif"
-            | "jxl"
-            | "bmp"
-            | "ico"
-            | "tiff"
-            | "tif"
-            | "qoi"
-            | "svg"
-            | "heic"
-            | "heif"
-            | "gif"
-    )
-}
-
-pub fn is_video_ext(ext: &str) -> bool {
-    matches!(
-        ext.to_lowercase().as_str(),
-        "mp4" | "mkv" | "webm" | "avi" | "mov" | "flv" | "wmv" | "m4v" | "ts"
-    )
-}
-
-pub fn is_audio_ext(ext: &str) -> bool {
-    matches!(
-        ext.to_lowercase().as_str(),
-        "mp3" | "wav" | "flac" | "ogg" | "m4a" | "aac" | "opus" | "wma" | "aiff"
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn test_is_image_ext() {
@@ -1482,56 +923,64 @@ mod tests {
         dir
     }
 
-    static GLOBAL_FLAG_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
     #[test]
     fn test_claim_output_path_avoids_existing_files_unless_forced() {
-        let _guard = GLOBAL_FLAG_TEST_LOCK.lock().unwrap();
         let dir = unique_test_dir("overwrite");
         let candidate = dir.join("existing.webp");
         std::fs::write(&candidate, b"old").unwrap();
 
-        set_force_overwrite(false);
-        let claimed = claim_output_path(candidate.clone());
-        assert_ne!(claimed, candidate, "mevcut dosya ezilmemeli");
-        assert!(claimed.to_string_lossy().contains("_2"));
+        {
+            let _g = enter_output_policy(OutputPolicy {
+                force: false,
+                ..Default::default()
+            });
+            let claimed = claim_output_path(candidate.clone());
+            assert_ne!(claimed, candidate, "existing file must not be overwritten");
+            assert!(claimed.to_string_lossy().contains("_2"));
+        }
 
-        set_force_overwrite(true);
-        let forced = claim_output_path(candidate.clone());
-        assert_eq!(forced, candidate, "--force ile üzerine yazılmalı");
-        set_force_overwrite(false);
+        {
+            let _g = enter_output_policy(OutputPolicy {
+                force: true,
+                ..Default::default()
+            });
+            let forced = claim_output_path(candidate.clone());
+            assert_eq!(forced, candidate, "--force should overwrite existing file");
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn test_pending_output_creates_backup_when_enabled() {
-        let _guard = GLOBAL_FLAG_TEST_LOCK.lock().unwrap();
         let dir = unique_test_dir("backup");
         let target = dir.join("file.txt");
         std::fs::write(&target, b"original content").unwrap();
 
-        set_create_backup(true);
-        let pending = PendingOutput::new(&target);
-        std::fs::write(pending.path(), b"new content").unwrap();
-        let committed = pending.commit().unwrap();
-        assert_eq!(committed, target);
+        {
+            let _g = enter_output_policy(OutputPolicy {
+                backup: true,
+                ..Default::default()
+            });
+            let pending = PendingOutput::new(&target);
+            std::fs::write(pending.path(), b"new content").unwrap();
+            let committed = pending.commit().unwrap();
+            assert_eq!(committed, target);
+        }
 
         let backup = dir.join("file.txt.bak");
-        assert!(backup.exists(), "yedek dosyası oluşturulmalı");
+        assert!(backup.exists(), "backup file must be created");
         assert_eq!(
             std::fs::read_to_string(&backup).unwrap(),
             "original content"
         );
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "new content");
 
-        set_create_backup(false);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn test_claim_output_path_is_unique_within_process() {
-        let _guard = GLOBAL_FLAG_TEST_LOCK.lock().unwrap();
         let dir = unique_test_dir("claim");
         let base = dir.join("sample.webp");
         let first = claim_output_path(base.clone());
@@ -1558,6 +1007,11 @@ mod tests {
             dpi: None,
             custom_output_dir: None,
             hwaccel: None,
+            force: false,
+            backup: false,
+            naming: NamingMode::Replace,
+            delete_original: false,
+            skip_same_ext: false,
         };
         let result = convert_batch_with_progress(&[], &opts, |_, _, _, _| {});
         assert!(result.succeeded.is_empty());
@@ -1587,6 +1041,11 @@ mod tests {
                 dpi: None,
                 custom_output_dir: None,
                 hwaccel: None,
+                force: false,
+                backup: false,
+                naming: NamingMode::Replace,
+                delete_original: false,
+                skip_same_ext: false,
             };
             let res = convert_single(&test_img, &opts);
             if let Ok(pdf_path) = res {
@@ -1599,7 +1058,6 @@ mod tests {
 
     #[test]
     fn test_plan_output_path_detects_collision() {
-        let _guard = GLOBAL_FLAG_TEST_LOCK.lock().unwrap();
         let temp_dir = unique_test_dir("dry_collision");
         let in_file = temp_dir.join("konvert_dry_input.png");
         let existing_out = temp_dir.join("konvert_dry_input.webp");
@@ -1621,6 +1079,11 @@ mod tests {
             dpi: None,
             custom_output_dir: None,
             hwaccel: None,
+            force: false,
+            backup: false,
+            naming: NamingMode::Replace,
+            delete_original: false,
+            skip_same_ext: false,
         };
 
         // force = false -> collision detected, new name predicted
@@ -1643,6 +1106,26 @@ mod tests {
     }
 
     #[test]
+    fn test_determine_output_path_append_naming_mode() {
+        let out = determine_output_path_with_naming(
+            Path::new("/tmp/bouquet.png"),
+            "jxl",
+            None,
+            NamingMode::Append,
+        );
+        assert_eq!(out, PathBuf::from("/tmp/bouquet.png.jxl"));
+
+        // Same extension falls back to _konvert guard rather than .jxl.jxl
+        let same = determine_output_path_with_naming(
+            Path::new("/tmp/bouquet.jxl"),
+            "jxl",
+            None,
+            NamingMode::Append,
+        );
+        assert_eq!(same, PathBuf::from("/tmp/bouquet_konvert.jxl"));
+    }
+
+    #[test]
     fn test_plan_output_path_matches_all_five_actions() {
         let base_opts = ConvertOptions {
             target: "compress".to_string(),
@@ -1659,6 +1142,11 @@ mod tests {
             dpi: None,
             custom_output_dir: Some(PathBuf::from("/tmp")),
             hwaccel: None,
+            force: false,
+            backup: false,
+            naming: NamingMode::Replace,
+            delete_original: false,
+            skip_same_ext: false,
         };
 
         let (p_vid_comp, _) = plan_output_path(Path::new("clip.mkv"), &base_opts, true).unwrap();
@@ -1670,26 +1158,30 @@ mod tests {
         assert_eq!(p_vid_web, PathBuf::from("/tmp/clip_web.mp4"));
 
         let mut disc_opts = base_opts.clone();
-        disc_opts.target = "discord_8mb".to_string();
-        let (p_vid_8, _) = plan_output_path(Path::new("clip.mov"), &disc_opts, true).unwrap();
-        assert_eq!(p_vid_8, PathBuf::from("/tmp/clip_discord_8mb.mp4"));
+        disc_opts.target = "discord_20mb".to_string();
+        let (p_vid_20, _) = plan_output_path(Path::new("clip.mov"), &disc_opts, true).unwrap();
+        assert_eq!(p_vid_20, PathBuf::from("/tmp/clip_discord_20mb.mp4"));
 
-        let (p_pdf_8, _) = plan_output_path(Path::new("doc.pdf"), &disc_opts, true).unwrap();
-        assert_eq!(p_pdf_8, PathBuf::from("/tmp/doc_compressed.pdf"));
+        let (p_pdf_20, _) = plan_output_path(Path::new("doc.pdf"), &disc_opts, true).unwrap();
+        assert_eq!(p_pdf_20, PathBuf::from("/tmp/doc_compressed.pdf"));
 
-        let (p_png_8, _) = plan_output_path(Path::new("img.png"), &disc_opts, true).unwrap();
-        assert_eq!(p_png_8, PathBuf::from("/tmp/img_8mb.webp"));
+        let (p_png_20, _) = plan_output_path(Path::new("img.png"), &disc_opts, true).unwrap();
+        assert_eq!(p_png_20, PathBuf::from("/tmp/img_20mb.webp"));
 
         let mut resize_opts = base_opts.clone();
         resize_opts.target = "resize_1080p".to_string();
         let (p_svg_res, _) = plan_output_path(Path::new("icon.svg"), &resize_opts, true).unwrap();
         assert_eq!(p_svg_res, PathBuf::from("/tmp/icon_resized.png"));
 
-        let mut jxl_opts = base_opts;
+        let mut jxl_opts = base_opts.clone();
         jxl_opts.target = "jxl".to_string();
         jxl_opts.image_lossless = true;
         let (p_jxl_l, _) = plan_output_path(Path::new("pic.png"), &jxl_opts, true).unwrap();
-        assert_eq!(p_jxl_l, PathBuf::from("/tmp/pic_jxl_lossless.jxl"));
+        assert_eq!(p_jxl_l, PathBuf::from("/tmp/pic.jxl"));
+
+        jxl_opts.naming = NamingMode::Append;
+        let (p_jxl_append, _) = plan_output_path(Path::new("pic.png"), &jxl_opts, true).unwrap();
+        assert_eq!(p_jxl_append, PathBuf::from("/tmp/pic.png.jxl"));
     }
 
     #[test]
@@ -1822,7 +1314,6 @@ mod tests {
 
     #[test]
     fn test_reset_claimed_outputs_clears_state() {
-        let _guard = GLOBAL_FLAG_TEST_LOCK.lock().unwrap();
         let dir = unique_test_dir("reset_claim");
         let path = dir.join("unique_test.webp");
         assert_eq!(claim_output_path(path.clone()), path);
@@ -1830,6 +1321,73 @@ mod tests {
         reset_claimed_outputs();
         assert_eq!(claim_output_path(path.clone()), path);
         reset_claimed_outputs();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_move_to_trash_in_dir_preserves_file_and_writes_trashinfo() {
+        let dir = unique_test_dir("trash_spec");
+        let trash_dir = dir.join("Trash");
+        let orig = dir.join("my photo.png");
+        fs::write(&orig, b"png-bytes").unwrap();
+
+        let trashed = move_to_trash_in_dir(&orig, &trash_dir).unwrap();
+        assert!(!orig.exists(), "original should have moved to Trash");
+        assert!(
+            trashed.exists(),
+            "trashed file must exist inside Trash/files"
+        );
+        assert_eq!(fs::read(&trashed).unwrap(), b"png-bytes");
+
+        let info_file = trash_dir.join("info").join("my photo.png.trashinfo");
+        assert!(info_file.exists(), "trashinfo metadata must be written");
+        let info_content = fs::read_to_string(&info_file).unwrap();
+        assert!(info_content.contains("[Trash Info]"));
+        assert!(info_content.contains("my%20photo.png"));
+        assert!(info_content.contains("DeletionDate="));
+
+        // Second file with same name gets unique _2 suffix inside Trash
+        fs::write(&orig, b"png-bytes-2").unwrap();
+        let trashed_2 = move_to_trash_in_dir(&orig, &trash_dir).unwrap();
+        assert_ne!(trashed_2, trashed);
+        assert!(trashed_2.exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_batch_skip_same_ext_skips_matching_files() {
+        let dir = unique_test_dir("batch_skip");
+        let already = dir.join("a.webp");
+        fs::write(&already, b"dummy").unwrap();
+
+        let opts = ConvertOptions {
+            target: "webp".to_string(),
+            quality: None,
+            image_lossless: false,
+            video_lossless: false,
+            jobs: 1,
+            gif_duration: 15.0,
+            gif_fps: 15,
+            max_pages: 200,
+            crf: None,
+            preset: None,
+            bitrate: None,
+            dpi: None,
+            custom_output_dir: Some(dir.clone()),
+            hwaccel: None,
+            force: false,
+            backup: false,
+            naming: NamingMode::Replace,
+            delete_original: false,
+            skip_same_ext: true,
+        };
+        let res =
+            convert_batch_with_progress(std::slice::from_ref(&already), &opts, |_, _, _, _| {});
+        assert_eq!(res.skipped.len(), 1);
+        assert!(res.succeeded.is_empty());
+        assert!(res.failed.is_empty());
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

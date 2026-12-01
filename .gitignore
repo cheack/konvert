@@ -7,7 +7,9 @@ gui/build/
 *.so
 /build-deb-tmp
 /build-deb-ar
+/build-rpm-tmp
 /*.deb
+/*.rpm
 /*.AppImage
 /*.tar.gz
 /*.sha256
@@ -15,6 +17,7 @@ gui/build/
 /RELEASE_NOTES.md
 /appimagetool
 packaging/*.deb
+packaging/*.rpm
 packaging/*.AppImage
 packaging/*.sha256
 packaging/*.tar.gz
@@ -33,3 +36,4 @@ todo.md
 *.bak
 *.part
 .DS_Store
+.directory

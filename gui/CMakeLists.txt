@@ -16,7 +16,7 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../VERSION")
     list(GET APP_VERSION_RAW 0 APP_VERSION)
     string(STRIP "${APP_VERSION}" APP_VERSION)
 else()
-    set(APP_VERSION "v0.5.1")
+    set(APP_VERSION "v0.5.2")
 endif()
 
 find_package(Qt6 REQUIRED COMPONENTS Widgets Core Gui Network)
@@ -24,7 +24,12 @@ find_package(Qt6 REQUIRED COMPONENTS Widgets Core Gui Network)
 add_executable(konvert-settings
     src/main.cpp
     src/mainwindow.cpp
+    src/mainwindow_convert.cpp
+    src/mainwindow_history.cpp
+    src/mainwindow_about.cpp
+    src/mainwindow_settings.cpp
     src/mainwindow.h
+    src/mainwindow_helpers.h
     src/configmanager.cpp
     src/configmanager.h
     src/translator.h

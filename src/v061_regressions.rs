@@ -1255,3 +1255,40 @@ fn v061_watch_sigint_during_active_conversion_cancels_child_and_exits() {
         "cancelled active conversion must not commit partial output"
     );
 }
+
+/// Runs the CLI against broken input and returns the `error` of the newest history entry.
+fn history_error_after(tag: &str, inputs: &[(&str, &[u8])]) -> String {
+    let tmp = TempDirGuard::new(tag);
+    let xdg = IsolatedXdg::create(tmp.path());
+    let bin = find_konvert_binary().expect("run `cargo build` before this test");
+
+    let mut cmd = Command::new(bin);
+    xdg.apply(&mut cmd);
+    cmd.current_dir(&xdg.work)
+        .args(["--no-notify", "-t", "png"]);
+    for (name, bytes) in inputs {
+        fs::write(xdg.work.join(name), bytes).unwrap();
+        cmd.arg(name);
+    }
+    cmd.output().unwrap();
+
+    let json = fs::read_to_string(xdg.data.join("konvert/history.json")).unwrap();
+    let history: serde_json::Value = serde_json::from_str(&json).unwrap();
+    history[0]["error"].as_str().unwrap_or_default().to_string()
+}
+
+#[test]
+fn history_keeps_error_of_failed_conversion() {
+    let error = history_error_after("hist_err_single", &[("broken.avif", b"not an image")]);
+    assert!(error.contains("broken.avif"), "error was: {error:?}");
+}
+
+#[test]
+fn history_keeps_errors_of_failed_batch_items() {
+    let error = history_error_after(
+        "hist_err_batch",
+        &[("one.avif", b"not an image"), ("two.avif", b"not an image")],
+    );
+    assert!(error.contains("one.avif"), "error was: {error:?}");
+    assert!(error.contains("two.avif"), "error was: {error:?}");
+}

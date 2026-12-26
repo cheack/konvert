@@ -942,6 +942,15 @@ exit 0\n",
 
 #[test]
 fn test_decode_error_includes_imagemagick_output() {
+    let has_imagemagick = ["magick", "convert"].iter().any(|tool| {
+        std::process::Command::new(tool)
+            .arg("-version")
+            .output()
+            .is_ok()
+    });
+    if !has_imagemagick {
+        return;
+    }
     let path = std::env::temp_dir().join(format!("konvert_broken_{}.avif", std::process::id()));
     fs::write(&path, b"not an image").unwrap();
     let err = format!("{:#}", open_dynamic_image(&path).unwrap_err());

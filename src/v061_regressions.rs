@@ -1256,39 +1256,58 @@ fn v061_watch_sigint_during_active_conversion_cancels_child_and_exits() {
     );
 }
 
-/// Runs the CLI against broken input and returns the `error` of the newest history entry.
-fn history_error_after(tag: &str, inputs: &[(&str, &[u8])]) -> String {
-    let tmp = TempDirGuard::new(tag);
-    let xdg = IsolatedXdg::create(tmp.path());
-    let bin = find_konvert_binary().expect("run `cargo build` before this test");
-
-    let mut cmd = Command::new(bin);
-    xdg.apply(&mut cmd);
-    cmd.current_dir(&xdg.work)
-        .args(["--no-notify", "-t", "png"]);
-    for (name, bytes) in inputs {
-        fs::write(xdg.work.join(name), bytes).unwrap();
-        cmd.arg(name);
+/// In the isolated child: converts broken inputs and checks the `error` of the history entry.
+fn assert_history_error_names(names: &[&str]) {
+    let root = PathBuf::from(std::env::var_os("KONVERT_V061_ROOT").expect("root env"));
+    let files: Vec<PathBuf> = names
+        .iter()
+        .map(|name| root.join("work").join(name))
+        .collect();
+    for file in &files {
+        fs::write(file, b"not an image").unwrap();
     }
-    cmd.output().unwrap();
 
-    let json = fs::read_to_string(xdg.data.join("konvert/history.json")).unwrap();
-    let history: serde_json::Value = serde_json::from_str(&json).unwrap();
-    history[0]["error"].as_str().unwrap_or_default().to_string()
+    let opts = base_options("png");
+    let notifier = Notifier::new(false);
+    // Both fail by design; only what they record is under test.
+    let _ = match files.as_slice() {
+        [file] => crate::dispatcher::run_single_conversion(file, &opts, 12, "PNG", &notifier),
+        _ => crate::dispatcher::run_batch_conversion(&files, &opts, 24, "PNG", &notifier),
+    };
+
+    let history = crate::history::load_history();
+    let error = history[0].error.clone().unwrap_or_default();
+    for name in names {
+        assert!(error.contains(name), "error was: {error:?}");
+    }
 }
 
 #[test]
 fn history_keeps_error_of_failed_conversion() {
-    let error = history_error_after("hist_err_single", &[("broken.avif", b"not an image")]);
-    assert!(error.contains("broken.avif"), "error was: {error:?}");
+    if std::env::var_os("KONVERT_V061_CHILD").is_none() {
+        let guard = TempDirGuard::new("hist_err_single");
+        let xdg = IsolatedXdg::create(guard.path());
+        run_isolated_child_test(
+            "history_keeps_error_of_failed_conversion",
+            guard.path(),
+            &xdg,
+        );
+        return;
+    }
+    assert_history_error_names(&["broken.avif"]);
 }
 
 #[test]
 fn history_keeps_errors_of_failed_batch_items() {
-    let error = history_error_after(
-        "hist_err_batch",
-        &[("one.avif", b"not an image"), ("two.avif", b"not an image")],
-    );
-    assert!(error.contains("one.avif"), "error was: {error:?}");
-    assert!(error.contains("two.avif"), "error was: {error:?}");
+    if std::env::var_os("KONVERT_V061_CHILD").is_none() {
+        let guard = TempDirGuard::new("hist_err_batch");
+        let xdg = IsolatedXdg::create(guard.path());
+        run_isolated_child_test(
+            "history_keeps_errors_of_failed_batch_items",
+            guard.path(),
+            &xdg,
+        );
+        return;
+    }
+    assert_history_error_names(&["one.avif", "two.avif"]);
 }
